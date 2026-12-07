@@ -201,6 +201,19 @@ export const INITIAL_PASSAGES: KnowledgePassage[] = [
     keywords: ['karma', 'action', 'detachment', 'discipline', 'effort', 'gita', 'process'],
     rightsScope: 'public_domain',
     ocrConfidence: 0.99,
+    originalLanguage: 'sa',
+    script: 'Devanagari',
+    ocrEngineLanguage: 'san+eng',
+    pageNumber: 42,
+    localizedSummaries: {
+      hi: 'आपका अधिकार केवल कर्म करने में है, फल की चिंता या अकर्मण्यता में नहीं।',
+      bn: 'আপনার অধিকার কেবল সচেতন কর্মে, ফলের দুশ্চিন্তায় নয়।',
+      ta: 'செயல் செய்வதில் மட்டுமே உங்கள் உரிமை உள்ளது; பலன் குறித்த கவலையில் அல்ல.',
+      es: 'Tu ámbito es la acción deliberada y constante, sin ansiedad por controlar cada resultado.',
+      fr: 'Votre maîtrise porte sur l’action juste et régulière, sans attachement anxieux au résultat.',
+      de: 'Dein Einfluss liegt im bewussten Handeln selbst, nicht im Erzwingen des Ergebnisses.',
+      ar: 'نطاقك هو العمل الواعي المتقن دون القلق المفرط بشأن النتائج.',
+    },
   },
   {
     citationId: 'GITA-18-63',
@@ -291,6 +304,15 @@ export const INITIAL_PASSAGES: KnowledgePassage[] = [
     keywords: ['vimshottari', 'dasha', 'mahadasha', 'antardasha', 'moon', 'nakshatra', 'timing'],
     rightsScope: 'public_domain',
     ocrConfidence: 0.96,
+    originalLanguage: 'sa',
+    script: 'Devanagari',
+    ocrEngineLanguage: 'san+eng',
+    pageNumber: 188,
+    localizedSummaries: {
+      hi: 'जन्म चंद्र नक्षत्र के अंश के आधार पर १२०-वर्षीय विंशोत्तरी महादशा और अंतर्दशा चक्र चलता है।',
+      es: 'El ciclo de 120 años de Vimshottari Dasha se calcula según el grado lunar Nakshatra al nacer.',
+      ar: 'تبدأ دورة داشا الكوكبية (120 عاماً) من درجة منزلة القمر عند الميلاد.',
+    },
   },
   {
     citationId: 'LK-1952-01',
@@ -341,6 +363,15 @@ export const INITIAL_PASSAGES: KnowledgePassage[] = [
     keywords: ['vastu', 'ishanya', 'northeast', 'southeast', 'southwest', 'brahmasthan', 'pancha tattva', 'elements'],
     rightsScope: 'public_domain',
     ocrConfidence: 0.95,
+    originalLanguage: 'sa',
+    script: 'Devanagari',
+    ocrEngineLanguage: 'san+eng',
+    pageNumber: 74,
+    localizedSummaries: {
+      hi: 'ईशान (उत्तर-पूर्व) में जल व प्रकाश, आग्नेय में अग्नि, नैर्ऋत्य में स्थिरता और केंद्र में खुला स्थान रखें।',
+      es: 'El noreste (Ishanya) favorece claridad y luz matinal; el centro permanece abierto y despejado.',
+      ar: 'يرتبط الشمال الشرقي بالنور والصفاء والمركز بالانفتاح دون إغلاق.',
+    },
   },
   {
     citationId: 'MAYA-09-18',
@@ -505,12 +536,12 @@ export class KnowledgeStore {
       }
     }
     if (fileFormat === 'pdf' || fileFormat === 'docx' || fileFormat === 'epub') {
-      // Extract clean readable UTF-8 text blocks if binary/XML markers are present
+      // Extract clean readable Unicode text blocks (Devanagari, Bengali, Tamil, Arabic, Latin, CJK)
       const strippedXml = trimmed
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
         .replace(/<[^>]+>/g, '\n')
-        .replace(/[^\x20-\x7E\u0900-\u097F\n\r\t]/g, ' ')
+        .replace(/[^\p{L}\p{N}\p{P}\p{M}\s]/gu, ' ')
         .replace(/[ \t]{2,}/g, ' ')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -588,11 +619,11 @@ export class KnowledgeStore {
         new Set(
           chunk
             .toLowerCase()
-            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/[^\p{L}\p{N}\s]/gu, ' ')
             .split(/\s+/)
-            .filter((w) => w.length >= 4)
+            .filter((w) => w.length >= 3)
         )
-      ).slice(0, 12);
+      ).slice(0, 14);
 
       return {
         citationId: `${idSlug.toUpperCase().slice(0, 6)}-${idx + 1}`,
@@ -609,6 +640,9 @@ export class KnowledgeStore {
         keywords: words,
         rightsScope: input.rightsScope,
         ocrConfidence,
+        originalLanguage: input.language,
+        ocrEngineLanguage: input.language === 'Hindi' || input.language === 'Sanskrit' ? 'hin+san' : 'eng',
+        pageNumber: idx + 1,
       };
     });
 
@@ -694,13 +728,13 @@ export class KnowledgeStore {
     const rawTokens = Array.from(
       new Set(
         cleanQuery
-          .replace(/[^a-z0-9\s]/g, ' ')
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
           .split(/\s+/)
           .filter((t) => t.length >= 2)
       )
     );
 
-    // Domain semantic synonym expansion
+    // Cross-language domain & script semantic expansion
     const SYNONYMS: Record<string, string[]> = {
       destiny: ['karma', 'dasha', 'yoga', 'action'],
       career: ['vocation', 'karma', 'conscientiousness', 'saturn', 'jupiter'],
@@ -715,6 +749,41 @@ export class KnowledgeStore {
       stress: ['emotional', 'gita', 'equanimity', 'stability'],
       remedy: ['upaya', 'dana', 'non-structural', 'mantra'],
       remedies: ['upaya', 'dana', 'non-structural', 'mantra'],
+      // Hindi / Sanskrit Devanagari & transliterations
+      'कर्म': ['karma', 'action', 'gita', 'effort', 'discipline'],
+      'दशा': ['dasha', 'vimshottari', 'mahadasha', 'timing'],
+      'वास्तु': ['vastu', 'ishanya', 'northeast', 'non-structural'],
+      'लग्न': ['lagna', 'ascendant', 'bphs', 'jyotish'],
+      'नक्षत्र': ['nakshatra', 'moon', 'panchang', 'dasha'],
+      'पंचांग': ['panchang', 'tithi', 'muhurat', 'choghadiya'],
+      'उपाय': ['upaya', 'remedy', 'dana', 'non-structural'],
+      'आदत': ['habit', 'cue', 'routine', 'gollwitzer'],
+      // Bengali
+      'দশা': ['dasha', 'vimshottari', 'timing'],
+      'বাস্তু': ['vastu', 'ishanya', 'northeast'],
+      'পঞ্চাঙ্গ': ['panchang', 'tithi', 'muhurat'],
+      'উপায়': ['upaya', 'remedy', 'dana'],
+      // Tamil
+      'வாஸ்து': ['vastu', 'ishanya', 'northeast'],
+      'கர்மா': ['karma', 'action', 'gita'],
+      'தசா': ['dasha', 'vimshottari', 'timing'],
+      'பஞ்சாங்கம்': ['panchang', 'tithi', 'muhurat'],
+      // Spanish / French / German / Arabic cross-lingual keywords
+      trabajo: ['karma', 'action', 'conscientiousness', 'gita'],
+      habito: ['habit', 'cue', 'routine', 'gollwitzer'],
+      hábito: ['habit', 'cue', 'routine', 'gollwitzer'],
+      vivienda: ['vastu', 'ishanya', 'daylight', 'non-structural'],
+      casa: ['vastu', 'ishanya', 'daylight'],
+      travail: ['karma', 'action', 'conscientiousness', 'gita'],
+      habitude: ['habit', 'cue', 'routine', 'gollwitzer'],
+      maison: ['vastu', 'ishanya', 'daylight'],
+      beruf: ['karma', 'action', 'conscientiousness'],
+      gewohnheit: ['habit', 'cue', 'routine', 'gollwitzer'],
+      haus: ['vastu', 'ishanya', 'daylight'],
+      'عمل': ['karma', 'action', 'gita', 'effort'],
+      'عادة': ['habit', 'cue', 'routine', 'gollwitzer'],
+      'منزل': ['vastu', 'ishanya', 'daylight'],
+      'فلك': ['jyotish', 'bphs', 'dasha', 'nakshatra'],
     };
 
     const expandedTokens = new Set(rawTokens);
@@ -722,10 +791,19 @@ export class KnowledgeStore {
       for (const syn of SYNONYMS[t] || []) {
         expandedTokens.add(syn);
       }
+      // Also normalize accents for Romance queries (hábito -> habito)
+      const asciiFolded = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (asciiFolded !== t) {
+        expandedTokens.add(asciiFolded);
+        for (const syn of SYNONYMS[asciiFolded] || []) {
+          expandedTokens.add(syn);
+        }
+      }
     }
 
     const scored: SearchResultItem[] = eligiblePassages.map((passage) => {
-      const hay = `${passage.bookTitle} ${passage.chapter} ${passage.englishText} ${passage.traditionalCommentary} ${passage.evidenceContext} ${passage.keywords.join(' ')}`.toLowerCase();
+      const localizedBlob = passage.localizedSummaries ? Object.values(passage.localizedSummaries).join(' ') : '';
+      const hay = `${passage.bookTitle} ${passage.chapter} ${passage.sanskritDevanagari || ''} ${passage.englishText} ${passage.traditionalCommentary} ${passage.evidenceContext} ${localizedBlob} ${passage.keywords.join(' ')}`.toLowerCase();
       const matchedTerms: string[] = [];
       let exactHits = 0;
       let semanticHits = 0;
@@ -739,7 +817,7 @@ export class KnowledgeStore {
 
       for (const st of expandedTokens) {
         if (!rawTokens.includes(st) && hay.includes(st)) {
-          semanticHits += 0.65;
+          semanticHits += 0.72;
           matchedTerms.push(st);
         }
       }
@@ -748,7 +826,7 @@ export class KnowledgeStore {
       const bm25Weight = options?.bm25Weight ?? 0.6;
       const semanticWeight = options?.semanticWeight ?? 0.4;
       const bm25Score = Math.min(1, exactHits / (denom * 1.15));
-      const semanticScore = Math.min(1, (exactHits * 0.55 + semanticHits) / (denom * 1.25));
+      const semanticScore = Math.min(1, (exactHits * 0.55 + semanticHits) / (denom * 1.2));
       const combinedScore = Number((bm25Score * bm25Weight + semanticScore * semanticWeight).toFixed(3));
 
       return {

@@ -12,11 +12,14 @@ import { evaluateVastuPlan } from './src/engines/vastuEngine.ts';
 import { scoreBigFiveReflection } from './src/engines/psychologyEngine.ts';
 import { planGoalIntent } from './src/engines/personalizationEngine.ts';
 import { buildDeterministicCombinedAnalysis } from './src/engines/orchestrator.ts';
+import { deterministicTranslateReportFallback } from './src/engines/reportLocalization.ts';
+import { normalizeLanguageTag } from './src/i18n/languageRegistry.ts';
 import {
   GeminiCallError,
   categorizeAiError,
   generateCombinedThreeLensSynthesis,
   generateGroundedLibraryAnswer,
+  translateReportContentWithAi,
 } from './src/server/gemini.ts';
 import { ALL_PERMISSIONS } from './src/server/defaultConfig.ts';
 import { CONFIG_DOMAINS } from './src/server/repositories/index.ts';
@@ -38,10 +41,14 @@ import type {
   DomainId,
   HabitLogEntry,
   KnowledgeCollection,
+  ModularReportPayload,
   PermissionKey,
   PlanTierId,
   PlatformConfig,
   SavedReport,
+  SavedReportTranslation,
+  TranslationStatus,
+  UserLanguagePreferences,
 } from './src/types/cosmic.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -87,7 +94,7 @@ const birthProfileSchema = z.object({
   currentLocation: z.string().max(120).optional(),
   ayanamsa: z.enum(['lahiri', 'raman', 'kp']).optional(),
   chartStyle: z.enum(['north', 'south']).optional(),
-  preferredLanguage: z.enum(['English', 'Hindi', 'Bilingual']).optional(),
+  preferredLanguage: z.string().min(1).max(32).optional(),
   explanationLevel: z.enum(['simple', 'standard', 'advanced', 'expert']).optional(),
   analyticalMode: z.boolean().optional(),
   occupation: z.string().max(120).optional(),
@@ -119,7 +126,7 @@ const moduleSchema = z.object({
   optionalInputs: z.array(z.string()),
   dependencies: z.array(z.string()),
   minTier: z.enum(['seeker', 'scholar', 'institution']),
-  supportedLanguages: z.array(z.enum(['English', 'Hindi', 'Bilingual'])),
+  supportedLanguages: z.array(z.string().min(1).max(32)),
   defaultDepth: z.enum(['simple', 'standard', 'advanced', 'expert']),
   outputSections: z.array(z.string()),
   iconName: z.string(),
@@ -142,7 +149,7 @@ const flagsSchema = z.object({
   enableAnalyticalMode: z.boolean(),
   enableMultiProfileTypes: z.boolean(),
   enableBetaEpistemicGraph: z.boolean(),
-  enabledLanguages: z.array(z.enum(['English', 'Hindi', 'Bilingual'])).min(1),
+  enabledLanguages: z.array(z.string().min(1).max(32)).min(1),
   rateLimitPerMinute: z.number().int().min(10).max(5000),
   maxPromptChars: z.number().int().min(200).max(8000),
 });
@@ -253,6 +260,50 @@ const rolePermissionsSchema = z.record(
   z.array(z.string().refine((p) => permissionKeySet.has(p), { message: 'Unknown permission key' }))
 );
 
+const languageDefSchema = z.object({
+  code: z.string().min(2).max(20),
+  nativeName: z.string().min(1).max(80),
+  englishName: z.string().min(1).max(80),
+  script: z.string().min(2).max(40),
+  direction: z.enum(['ltr', 'rtl']),
+  region: z.string().min(2).max(10),
+  defaultLocale: z.string().min(2).max(20),
+  defaultDateFormat: z.enum(['DMY', 'MDY', 'YMD', 'locale']),
+  defaultTimeFormat: z.enum(['12h', '24h']),
+  defaultCurrency: z.string().min(3).max(6),
+  defaultMeasurementSystem: z.enum(['metric', 'imperial']),
+  defaultFirstDayOfWeek: z.union([z.literal(0), z.literal(1), z.literal(6)]),
+  defaultNumberSystem: z.enum(['latn', 'arab', 'deva', 'beng', 'tamldec']),
+  fontStack: z.string().min(2).max(240),
+  speechLocale: z.string().min(2).max(20),
+  enabled: z.boolean(),
+  rolloutStatus: z.enum(['development', 'beta', 'fully_supported', 'unavailable']),
+  aiSupported: z.boolean(),
+  ocrSupported: z.boolean(),
+  allowedPlans: z.array(z.enum(['seeker', 'scholar', 'institution'])).min(1),
+  isDefault: z.boolean().optional(),
+  fallbackCode: z.string().min(2).max(20),
+  commonlySelected: z.boolean().optional(),
+  aiInstructions: z.string().max(400).optional(),
+});
+
+const userLanguagePreferencesSchema = z.object({
+  interfaceLanguage: z.string().min(2).max(20),
+  responseLanguage: z.string().min(2).max(20),
+  reportLanguage: z.string().min(2).max(20),
+  inputLanguage: z.string().min(2).max(20),
+  readingLevel: z.enum(['simple', 'standard', 'advanced', 'expert']),
+  region: z.string().min(2).max(16),
+  locale: z.string().min(2).max(24),
+  timeZone: z.string().min(1).max(80),
+  calendarPreference: z.enum(['gregorian', 'hindu_panchang', 'islamic_hijri', 'hebrew', 'iso']),
+  numberSystem: z.enum(['latn', 'arab', 'deva', 'beng', 'tamldec']),
+  preferredDateFormat: z.enum(['DMY', 'MDY', 'YMD', 'locale']),
+  preferredTimeFormat: z.enum(['12h', '24h']),
+  preferredMeasurementSystem: z.enum(['metric', 'imperial']),
+  firstDayOfWeek: z.union([z.literal(0), z.literal(1), z.literal(6)]),
+});
+
 const CONFIG_DOMAIN_SCHEMAS: Record<ConfigDomainKey, z.ZodTypeAny> = {
   navigation: navigationSchema,
   modules: z.array(moduleSchema).min(1),
@@ -266,6 +317,7 @@ const CONFIG_DOMAIN_SCHEMAS: Record<ConfigDomainKey, z.ZodTypeAny> = {
   cms: cmsSchema,
   general: generalSettingsSchema,
   rolePermissions: rolePermissionsSchema,
+  languages: z.array(languageDefSchema).min(1),
 };
 
 function sanitizeCsvCell(v: unknown): string {
@@ -421,12 +473,34 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       activeCouponsCount: cfg.coupons.filter((c) => c.active).length,
       cms: cfg.cms,
       flags: cfg.flags,
+      languages: cfg.languages || [],
       collections: db.getCollections(true),
       adminClaimed: db.getAdminClaimed(),
       hasEnvPasscode: Boolean(process.env.ADMIN_PASSCODE?.trim()),
       currentUser: req.authUser || null,
       currentPermissions: req.authUser ? cfg.rolePermissions[role] || [] : [],
     });
+  });
+
+  // ==================== PUBLIC / USER I18N CATALOG & BUNDLES ====================
+  app.get('/api/v1/i18n/languages', (_req, res) => {
+    const cfg = db.getConfig();
+    const stats = db.translationsRepo.getQualityStats();
+    const statMap = new Map(stats.map((s) => [s.languageCode, s]));
+    const languages = (cfg.languages || [])
+      .filter((l) => l.rolloutStatus !== 'unavailable')
+      .map((l) => ({
+        ...l,
+        qualityStats: statMap.get(l.code) || null,
+      }));
+    return res.json({ languages, qualityStats: stats });
+  });
+
+  app.get('/api/v1/i18n/translations/:lang', (req, res) => {
+    const cfg = db.getConfig();
+    const code = normalizeLanguageTag(String(req.params.lang || 'en'), cfg.languages);
+    const bundle = db.translationsRepo.getPublishedBundle(code);
+    return res.json({ languageCode: code, bundle });
   });
 
   // ==================== AUTHENTICATION & SESSIONS ====================
@@ -645,7 +719,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
 
   app.patch('/api/v1/auth/preferences', requireAuth, (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      preferredLanguage: z.enum(['English', 'Hindi', 'Bilingual']).optional(),
+      preferredLanguage: z.string().min(1).max(32).optional(),
       explanationLevel: z.enum(['simple', 'standard', 'advanced', 'expert']).optional(),
       analyticalMode: z.boolean().optional(),
       name: z.string().min(2).max(100).optional(),
@@ -655,6 +729,27 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
     const updated = db.usersRepo.updateUser(req.authUser!.id, parsed.data);
     if (!updated) return res.status(404).json({ error: 'User not found' });
     return res.json({ user: db.sanitizeUser(updated) });
+  });
+
+  app.patch('/api/v1/auth/language-preferences', requireAuth, (req: AuthenticatedRequest, res) => {
+    const parsed = userLanguagePreferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid language preferences payload', issues: parsed.error.issues });
+    }
+    const cfg = db.getConfig();
+    const normalized: UserLanguagePreferences = {
+      ...parsed.data,
+      interfaceLanguage: normalizeLanguageTag(parsed.data.interfaceLanguage, cfg.languages),
+      responseLanguage: normalizeLanguageTag(parsed.data.responseLanguage, cfg.languages),
+      reportLanguage: normalizeLanguageTag(parsed.data.reportLanguage, cfg.languages),
+      inputLanguage: normalizeLanguageTag(parsed.data.inputLanguage, cfg.languages),
+    };
+    const updated = db.usersRepo.updateLanguagePreferences(req.authUser!.id, normalized);
+    if (!updated) return res.status(404).json({ error: 'User not found' });
+    return res.json({
+      user: db.sanitizeUser(updated),
+      languagePreferences: updated.languagePreferences,
+    });
   });
 
   // ==================== KNOWLEDGE LIBRARY & PUBLIC SEARCH ====================
@@ -881,7 +976,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       customSectionIds: z.array(z.string()).optional(),
       explanationLevel: z.enum(['simple', 'standard', 'advanced', 'expert']).optional(),
       analyticalMode: z.boolean().optional(),
-      language: z.enum(['English', 'Hindi', 'Bilingual']).optional(),
+      language: z.string().min(1).max(32).optional(),
       numerologyRulePack: z.enum(['pythagorean-v1', 'chaldean-v1']).optional(),
       vastuEntrance: z.enum(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW', 'Center']).optional(),
       vastuBearing: z.number().min(0).max(360).optional(),
@@ -895,10 +990,15 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
     }
 
     const activePrompt = cfg.prompts.find((p) => p.target === 'combined_synthesis' && p.active);
+    const resolvedReportLang = normalizeLanguageTag(
+      parsed.data.language || userRec?.languagePreferences?.reportLanguage || userRec?.preferredLanguage || 'en',
+      cfg.languages
+    );
 
     const baseAnalysis = buildDeterministicCombinedAnalysis(
       {
         ...parsed.data,
+        language: resolvedReportLang,
         customSectionIds: parsed.data.customSectionIds as never,
         methodology: cfg.methodology,
         modulesConfig: cfg.modules,
@@ -923,7 +1023,8 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
             promptConfig: activePrompt,
             explanationLevel: baseAnalysis.modularReport?.explanationLevel,
             analyticalMode: baseAnalysis.modularReport?.analyticalMode,
-            language: baseAnalysis.modularReport?.language,
+            language: resolvedReportLang,
+            languagesCatalog: cfg.languages,
             goalSummary: baseAnalysis.modularReport?.goalPlan.goalCategory,
           }
         );
@@ -1006,7 +1107,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       activeProfileSummary: z.string().max(400).optional(),
       explanationLevel: z.enum(['simple', 'standard', 'advanced', 'expert']).optional(),
       analyticalMode: z.boolean().optional(),
-      language: z.enum(['English', 'Hindi', 'Bilingual']).optional(),
+      language: z.string().min(1).max(32).optional(),
     });
 
     const parsed = schema.safeParse(req.body);
@@ -1015,6 +1116,10 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
     }
 
     const qaPrompt = cfg.prompts.find((p) => p.target === 'system_grounded_qa' && p.active);
+    const requestedResponseLang = normalizeLanguageTag(
+      parsed.data.language || userRec?.languagePreferences?.responseLanguage || userRec?.preferredLanguage || 'en',
+      cfg.languages
+    );
 
     const search = knowledgeStore.searchHybrid(parsed.data.question, {
       domain: parsed.data.domain,
@@ -1029,6 +1134,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
         id: `msg-${Date.now()}`,
         role: 'assistant',
         timestamp: new Date().toISOString(),
+        responseLanguage: requestedResponseLang,
         insufficientEvidence: true,
         content:
           'Insufficient evidence in the curated library: no approved primary texts or peer-reviewed behavioral passages match this query cleanly. Try narrowing your question to Vedic scriptures, Jyotish, Lal Kitab, Vastu, Numerology, Samudrika, Panchang, Gemstones, or Big Five psychology.',
@@ -1047,18 +1153,28 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
           promptConfig: qaPrompt,
           explanationLevel: parsed.data.explanationLevel || userRec?.explanationLevel || 'standard',
           analyticalMode: parsed.data.analyticalMode ?? userRec?.analyticalMode ?? false,
-          language: parsed.data.language || userRec?.preferredLanguage || 'English',
+          language: requestedResponseLang,
+          languagesCatalog: cfg.languages,
         }
       );
       const citations = passages
         .filter((p) => grounded.citedIds.includes(p.citationId))
-        .map((p) => ({
-          citationId: p.citationId,
-          bookTitle: p.bookTitle,
-          chapter: p.chapter,
-          verseOrSection: p.verseOrSection,
-          snippet: p.englishText,
-        }));
+        .map((p) => {
+          const baseLang = requestedResponseLang.split('-')[0];
+          const localized = p.localizedSummaries?.[requestedResponseLang] || p.localizedSummaries?.[baseLang];
+          return {
+            citationId: p.citationId,
+            bookTitle: p.bookTitle,
+            author: p.author,
+            originalLanguage: p.originalLanguage || 'English/Sanskrit',
+            pageNumber: p.pageNumber,
+            chapter: p.chapter,
+            verseOrSection: p.verseOrSection,
+            snippet: p.englishText,
+            translatedSnippet: localized,
+            isTranslated: Boolean(localized || baseLang !== 'en'),
+          };
+        });
 
       db.recordTelemetry({
         userId: req.authUser?.id ?? null,
@@ -1085,6 +1201,9 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
         citations,
         threeLensBreakdown: grounded.threeLensBreakdown,
         modelUsed: grounded.modelUsed,
+        responseLanguage: grounded.responseLanguage,
+        usedFallbackLanguage: grounded.usedFallbackLanguage,
+        languageNotice: grounded.languageNotice,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gemini synthesis request failed';
@@ -1269,6 +1388,9 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       title: parsed.data.title,
       type: parsed.data.type,
       createdAt: new Date().toISOString(),
+      originalLanguage: normalizeLanguageTag(
+        (parsed.data.payload as { modularReport?: { language?: string } } | undefined)?.modularReport?.language || 'en'
+      ),
       summary: parsed.data.summary,
       systems: parsed.data.systems,
       citationIds: parsed.data.citationIds,
@@ -1291,6 +1413,76 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
     return res.status(201).json({
       report,
       savedReports: db.workspaceRepo.getReports(uid),
+    });
+  });
+
+  app.post('/api/v1/workspace/reports/:id/translate', async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      targetLanguage: z.string().min(2).max(24),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Valid targetLanguage code is required.' });
+
+    const uid = activeUserId(req);
+    const lookup = db.workspaceRepo.getReportById(uid, req.params.id);
+    if (lookup.status === 'not_found' || !lookup.report) {
+      return res.status(404).json({ error: 'Saved report not found.' });
+    }
+    if (lookup.status === 'forbidden') {
+      return res.status(403).json({ error: 'Cannot translate another user report.' });
+    }
+
+    const report = lookup.report;
+    const cfg = db.getConfig();
+    const targetCode = normalizeLanguageTag(parsed.data.targetLanguage, cfg.languages);
+    const modReport = (report.payload as { modularReport?: ModularReportPayload } | undefined)?.modularReport;
+    const origSections = modReport?.sections;
+
+    let translatedTitle = report.title;
+    let translatedSummary = report.summary;
+    let translatedSections = origSections;
+    let usedFallback = false;
+
+    try {
+      const aiRes = await translateReportContentWithAi({
+        title: report.title,
+        summary: report.summary,
+        sections: origSections,
+        targetLanguage: targetCode,
+        catalog: cfg.languages,
+      });
+      translatedTitle = aiRes.title;
+      translatedSummary = aiRes.summary;
+      translatedSections = aiRes.sections;
+    } catch {
+      const fallback = deterministicTranslateReportFallback(report.title, report.summary, origSections, targetCode);
+      translatedTitle = fallback.title;
+      translatedSummary = fallback.summary;
+      translatedSections = fallback.sections;
+      usedFallback = true;
+    }
+
+    const entry: SavedReportTranslation = {
+      languageCode: targetCode,
+      translatedAt: new Date().toISOString(),
+      translatedBy: usedFallback ? 'deterministic-section-translator' : 'gemini-4-hydrogen',
+      isTranslation: true,
+      title: translatedTitle,
+      summary: translatedSummary,
+      sections: translatedSections,
+    };
+
+    report.translations = {
+      ...(report.translations || {}),
+      [targetCode]: entry,
+    };
+    db.workspaceRepo.saveReport(uid, report);
+
+    return res.json({
+      translation: entry,
+      report,
+      savedReports: db.workspaceRepo.getReports(uid),
+      usedFallback,
     });
   });
 
@@ -1433,7 +1625,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       tradition: z.string().min(2).max(120),
       domain: domainEnum,
       collectionId: z.string().optional(),
-      language: z.enum(['Sanskrit', 'English', 'Hindi', 'Urdu-Hindi', 'Bilingual']).default('English'),
+      language: z.string().min(2).max(40).default('English'),
       rightsScope: z.enum(['public_domain', 'private_licensed', 'research_only']).default('private_licensed'),
       sourceReliability: z
         .enum(['primary_canonical', 'critical_edition', 'modern_commentary', 'peer_reviewed', 'unverified_upload'])
@@ -1719,6 +1911,7 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
     if (domain === 'methodology') return hasPermission(cfg, role, 'methodologies.manage');
     if (domain === 'plans' || domain === 'coupons') return hasPermission(cfg, role, 'subscriptions.manage');
     if (domain === 'modules' || domain === 'reportPresets') return hasPermission(cfg, role, 'modules.manage');
+    if (domain === 'languages') return hasPermission(cfg, role, 'languages.manage');
     return hasPermission(cfg, role, 'config.update');
   };
 
@@ -2169,6 +2362,202 @@ export function createCosmicApp(store?: PersistedAppStore, options?: CreateCosmi
       detail: `Status=${updated.status}`,
     });
     return res.json({ ticket: updated });
+  });
+
+  // ==================== ADMIN MULTILINGUAL CATALOG & TRANSLATION STUDIO ====================
+  app.get('/api/v1/admin/languages', requirePermission('languages.read'), (_req, res) => {
+    const cfg = db.getConfig();
+    return res.json({
+      languages: cfg.languages || [],
+      qualityStats: db.translationsRepo.getQualityStats(),
+    });
+  });
+
+  app.put('/api/v1/admin/languages', requirePermission('languages.manage'), (req: AuthenticatedRequest, res) => {
+    const parsed = z.object({ languages: z.array(languageDefSchema).min(1) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid languages catalog payload', issues: parsed.error.issues });
+    }
+    const enabledCount = parsed.data.languages.filter((l) => l.enabled && l.rolloutStatus !== 'unavailable').length;
+    if (enabledCount === 0) {
+      return res.status(400).json({ error: 'At least one enabled, available language must remain active.' });
+    }
+    const nextCfg = db.updateConfig(
+      (draft) => {
+        draft.languages = parsed.data.languages as LanguageDefinition[];
+        draft.flags.enabledLanguages = parsed.data.languages
+          .filter((l) => l.enabled && l.rolloutStatus !== 'unavailable')
+          .map((l) => l.code);
+      },
+      req.authUser!.email,
+      req.authUser!.role,
+      `Updated ${parsed.data.languages.length} language catalog definition(s)`,
+      'languages'
+    );
+    for (const lang of nextCfg.languages || []) {
+      db.translationsRepo.ensureLanguageScaffold(lang.code, req.authUser!.email);
+    }
+    return res.json({
+      languages: nextCfg.languages,
+      configVersion: nextCfg.configVersion,
+      qualityStats: db.translationsRepo.getQualityStats(),
+    });
+  });
+
+  app.post('/api/v1/admin/languages', requirePermission('languages.manage'), (req: AuthenticatedRequest, res) => {
+    const parsed = languageDefSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid new language payload', issues: parsed.error.issues });
+    }
+    const cfg = db.getConfig();
+    const existing = (cfg.languages || []).some((l) => l.code.toLowerCase() === parsed.data.code.toLowerCase());
+    if (existing) {
+      return res.status(409).json({ error: `Language code "${parsed.data.code}" already exists in catalog.` });
+    }
+    const nextCfg = db.updateConfig(
+      (draft) => {
+        draft.languages = [...(draft.languages || []), parsed.data as LanguageDefinition];
+        if (parsed.data.enabled && parsed.data.rolloutStatus !== 'unavailable') {
+          draft.flags.enabledLanguages = Array.from(new Set([...draft.flags.enabledLanguages, parsed.data.code]));
+        }
+      },
+      req.authUser!.email,
+      req.authUser!.role,
+      `Added language "${parsed.data.englishName}" (${parsed.data.code}) [${parsed.data.rolloutStatus}]`,
+      'languages'
+    );
+    const scaffoldedCount = db.translationsRepo.ensureLanguageScaffold(parsed.data.code, req.authUser!.email);
+    return res.status(201).json({
+      language: parsed.data,
+      languages: nextCfg.languages,
+      scaffoldedCount,
+      qualityStats: db.translationsRepo.getQualityStats(),
+    });
+  });
+
+  app.get('/api/v1/admin/translations', requirePermission('languages.read'), (req, res) => {
+    const languageCode = req.query.languageCode ? String(req.query.languageCode) : undefined;
+    const namespace = req.query.namespace ? String(req.query.namespace) : undefined;
+    const status = req.query.status ? (String(req.query.status) as TranslationStatus | 'all') : 'all';
+    const search = req.query.search ? String(req.query.search) : undefined;
+    const missingOnly = req.query.missingOnly === 'true';
+    const limit = req.query.limit ? Number(req.query.limit) : 400;
+
+    if (languageCode) {
+      db.translationsRepo.ensureLanguageScaffold(languageCode, 'system');
+    }
+
+    const translations = db.translationsRepo.listTranslations({
+      languageCode,
+      namespace,
+      status,
+      search,
+      missingOnly,
+      limit,
+    });
+    const qualityStats = db.translationsRepo.getQualityStats(languageCode);
+    const versions = languageCode ? db.translationsRepo.listVersions(languageCode, 20) : [];
+
+    return res.json({
+      translations,
+      qualityStats,
+      versions,
+    });
+  });
+
+  app.put('/api/v1/admin/translations/:id', requirePermission('translations.manage'), (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      translatedText: z.string().optional(),
+      status: z.enum(['missing', 'machine_draft', 'human_review_required', 'approved', 'published', 'needs_revision']).optional(),
+      notes: z.string().max(400).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid translation update payload' });
+
+    const result = db.translationsRepo.updateTranslationEntry(req.params.id, parsed.data, req.authUser!.email);
+    if (result.error || !result.entry) {
+      return res.status(result.error?.includes('not found') ? 404 : 400).json({
+        error: result.error || 'Unable to update translation entry.',
+        warnings: result.warnings,
+      });
+    }
+
+    if (parsed.data.status === 'approved' || parsed.data.status === 'published') {
+      db.appendAudit({
+        actor: req.authUser!.email,
+        actorRole: req.authUser!.role,
+        action: 'TRANSLATION_WORKFLOW_UPDATE',
+        target: `${result.entry.languageCode}:${result.entry.namespace}.${result.entry.keyPath}`,
+        detail: `Status=${result.entry.status} (v${result.entry.version})`,
+      });
+    }
+
+    return res.json({
+      entry: result.entry,
+      warnings: result.warnings,
+      qualityStats: db.translationsRepo.getQualityStats(result.entry.languageCode),
+    });
+  });
+
+  app.post('/api/v1/admin/translations/import', requirePermission('translations.manage'), (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      languageCode: z.string().min(2).max(20),
+      targetStatus: z.enum(['machine_draft', 'human_review_required', 'approved', 'published']).default('approved'),
+      bundle: z.record(z.string(), z.record(z.string(), z.string())),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid translation JSON import payload', issues: parsed.error.issues });
+    }
+    const result = db.translationsRepo.importJsonBundle(
+      parsed.data.languageCode,
+      parsed.data.bundle,
+      req.authUser!.email,
+      parsed.data.targetStatus
+    );
+    db.appendAudit({
+      actor: req.authUser!.email,
+      actorRole: req.authUser!.role,
+      action: 'IMPORT_TRANSLATIONS',
+      target: parsed.data.languageCode,
+      detail: `Imported ${result.updatedCount} keys (${parsed.data.targetStatus})`,
+    });
+    return res.json({
+      ...result,
+      qualityStats: db.translationsRepo.getQualityStats(parsed.data.languageCode),
+      versions: db.translationsRepo.listVersions(parsed.data.languageCode, 20),
+    });
+  });
+
+  app.get('/api/v1/admin/translations/export', requirePermission('languages.read'), (req, res) => {
+    const languageCode = String(req.query.languageCode || 'en');
+    const data = db.translationsRepo.exportJsonBundle(languageCode);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="astroniva_i18n_${languageCode}.json"`);
+    return res.json(data);
+  });
+
+  app.post('/api/v1/admin/translations/rollback', requirePermission('translations.manage'), (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      languageCode: z.string().min(2).max(20),
+      versionId: z.string().min(3).max(80),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'languageCode and versionId are required.' });
+    const rolled = db.translationsRepo.rollbackToVersion(parsed.data.languageCode, parsed.data.versionId, req.authUser!.email);
+    if (!rolled.ok) return res.status(404).json({ error: 'Translation snapshot version not found.' });
+    db.appendAudit({
+      actor: req.authUser!.email,
+      actorRole: req.authUser!.role,
+      action: 'TRANSLATION_ROLLBACK',
+      target: `${parsed.data.languageCode} -> ${parsed.data.versionId}`,
+      detail: `Restored ${rolled.updatedCount} entries`,
+    });
+    return res.json({
+      ...rolled,
+      qualityStats: db.translationsRepo.getQualityStats(parsed.data.languageCode),
+      versions: db.translationsRepo.listVersions(parsed.data.languageCode, 20),
+    });
   });
 
   return { app, db };

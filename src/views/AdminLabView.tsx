@@ -2,14 +2,18 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Archive,
+  BookMarked,
   CheckCircle2,
+  Compass,
   Cpu,
+  Download,
   FileUp,
   FlaskConical,
   KeyRound,
   Layers,
   Network,
   RefreshCw,
+  Scale,
   Search,
   Settings2,
   ShieldAlert,
@@ -18,6 +22,10 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '../components/AccessiblePrimitives';
+import { CosmicSelect } from '../components/CosmicSelect';
+import { CosmicSlider } from '../components/CosmicSlider';
+import { PolarityBadge } from '../components/SemanticIndicators';
 import {
   AdminAiPromptsTab,
   AdminCmsFlagsSupportTab,
@@ -25,10 +33,12 @@ import {
   AdminModulesPresetsTab,
   type AdminOverviewPayload,
   AdminOverviewTelemetryTab,
+  type AdminTelemetryPayload,
   AdminUsersRolesTab,
 } from './AdminSuiteViews';
 import type {
   AdminAuditEntry,
+  ConfigDomainKey,
   DomainId,
   FailedIngestionJob,
   GoldenEvalResult,
@@ -83,12 +93,16 @@ export function AdminLabView({
   onNavigate: (s: ScreenId) => void;
 }) {
   const hasPerm = (p: PermissionKey) => currentPermissions.includes(p);
-  const canAccessAdmin = Boolean(currentUser && hasPerm('admin.dashboard'));
+  const hasAnyPerm = (...perms: PermissionKey[]) => perms.some((p) => currentPermissions.includes(p));
+  const canAccessAdmin = Boolean(currentUser && hasAnyPerm('admin.dashboard', 'config.read'));
 
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [tabFilter, setTabFilter] = useState('');
+  const [pendingRollbackVersion, setPendingRollbackVersion] = useState<number | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null);
+  const [telemetryData, setTelemetryData] = useState<AdminTelemetryPayload | null>(null);
   const [adminFullConfig, setAdminFullConfig] = useState<PlatformConfig>(config);
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
@@ -124,27 +138,45 @@ export function AdminLabView({
   const [evalPassRate, setEvalPassRate] = useState<number | null>(null);
   const [auditLog, setAuditLog] = useState<AdminAuditEntry[]>([]);
 
-  const authHeaders = () => {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  const authHeaders = (json = true) => {
+    const h: Record<string, string> = {};
+    if (json) h['Content-Type'] = 'application/json';
     if (authToken) h.Authorization = `Bearer ${authToken}`;
     return h;
   };
 
+  const fetchTelemetryFiltered = async (filters?: { model: string; operation: string; status: string }) => {
+    if (!canAccessAdmin || !hasAnyPerm('telemetry.read', 'admin.dashboard')) return;
+    const params = new URLSearchParams();
+    if (filters?.model) params.set('model', filters.model);
+    if (filters?.operation) params.set('operation', filters.operation);
+    if (filters?.status) params.set('status', filters.status);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`/api/v1/admin/telemetry${qs}`, {
+      credentials: 'include',
+      headers: authHeaders(false),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setTelemetryData(data);
+    }
+  };
+
   const loadAdminData = async () => {
-    if (!canAccessAdmin || !authToken) return;
-    const h = { Authorization: `Bearer ${authToken}` };
+    if (!canAccessAdmin) return;
+    const h = authHeaders(false);
     const reqs: Promise<void>[] = [
-      fetch('/api/v1/admin/overview', { headers: h })
+      fetch('/api/v1/admin/overview', { credentials: 'include', headers: h })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d) setOverview(d);
         }),
-      fetch('/api/v1/admin/config', { headers: h })
+      fetch('/api/v1/admin/config', { credentials: 'include', headers: h })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d?.config) setAdminFullConfig(d.config);
         }),
-      fetch('/api/v1/knowledge/graph')
+      fetch('/api/v1/knowledge/graph', { credentials: 'include' })
         .then((r) => r.json())
         .then((d) => {
           setGraphNodes(d.nodes || []);
@@ -152,30 +184,33 @@ export function AdminLabView({
         }),
     ];
 
+    if (hasAnyPerm('telemetry.read', 'admin.dashboard')) {
+      reqs.push(fetchTelemetryFiltered());
+    }
     if (hasPerm('users.read')) {
       reqs.push(
-        fetch('/api/v1/admin/users', { headers: h })
+        fetch('/api/v1/admin/users', { credentials: 'include', headers: h })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d && setUsers(d.users || []))
       );
     }
     if (hasPerm('audit.read')) {
       reqs.push(
-        fetch('/api/v1/admin/audit', { headers: h })
+        fetch('/api/v1/admin/audit', { credentials: 'include', headers: h })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d && setAuditLog(d.auditLog || []))
       );
     }
     if (hasPerm('support.write')) {
       reqs.push(
-        fetch('/api/v1/admin/support', { headers: h })
+        fetch('/api/v1/admin/support', { credentials: 'include', headers: h })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d && setTickets(d.tickets || []))
       );
     }
-    if (hasPerm('knowledge.write')) {
+    if (hasAnyPerm('knowledge.read', 'knowledge.manage', 'knowledge.write')) {
       reqs.push(
-        fetch('/api/v1/admin/jobs/failed', { headers: h })
+        fetch('/api/v1/admin/jobs/failed', { credentials: 'include', headers: h })
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => d && setFailedJobs(d.jobs || []))
       );
@@ -185,24 +220,31 @@ export function AdminLabView({
 
   useEffect(() => {
     loadAdminData();
-  }, [canAccessAdmin, authToken, books.length]);
+  }, [canAccessAdmin, authToken, currentUser?.id, books.length]);
 
   if (!canAccessAdmin) {
     return (
       <div className="max-w-2xl mx-auto rounded-3xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-8 space-y-4">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#755A2A] dark:text-[#C5A46D]">
           <ShieldAlert className="w-4 h-4" />
-          <span>RBAC Protected Enterprise Control Center</span>
+          <span>Team Access Required</span>
         </div>
         <h2 className="font-display text-3xl font-bold text-[#171B35] dark:text-white">
-          Administrator Authentication Required
+          Admin Tools Are Protected
         </h2>
         <p className="text-sm text-[#5A5C6E] dark:text-[#C5C2D4] leading-relaxed">
           {!adminClaimed
-            ? 'First-run setup: Super Administrator credentials have not been claimed yet. Provision your private Super Admin account cleanly in Auth & Setup.'
-            : 'All configuration, telemetry, AI prompt tuning, billing plans, and corpus ingestion endpoints enforce server-side RBAC. Sign in with an authorized team account to continue.'}
+            ? 'First-time setup: No administrator has signed in yet. You can create the primary Admin account from the Sign In page.'
+            : 'These tools manage books, pricing, and system settings. Please sign in with an authorized team account, or return Home anytime.'}
         </p>
         <div className="flex flex-wrap gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('home')}
+            className="h-11 px-5 rounded-xl border border-[#DDD6C7] dark:border-[#2C345E] text-sm font-semibold cursor-pointer"
+          >
+            Back to Home
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('auth')}
@@ -235,6 +277,7 @@ export function AdminLabView({
     setUploadStatus(null);
     const res = await fetch('/api/v1/libraries/uploads', {
       method: 'POST',
+      credentials: 'include',
       headers: authHeaders(),
       body: JSON.stringify({
         title,
@@ -275,6 +318,7 @@ export function AdminLabView({
   const handleReview = async (bookId: string, decision: 'approved_published' | 'rejected' | 'archived') => {
     await fetch(`/api/v1/admin/books/${bookId}/review`, {
       method: 'PATCH',
+      credentials: 'include',
       headers: authHeaders(),
       body: JSON.stringify({ decision }),
     });
@@ -286,7 +330,7 @@ export function AdminLabView({
     e.preventDefault();
     const res = await fetch(
       `/api/v1/knowledge/search?q=${encodeURIComponent(ragQuery)}&includeResearch=${includeResearch}`,
-      { headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined }
+      { credentials: 'include', headers: authHeaders(false) }
     );
     const data = await res.json();
     setRagResults(data.results || []);
@@ -294,14 +338,23 @@ export function AdminLabView({
   };
 
   const runGoldenEval = async () => {
-    const res = await fetch('/api/v1/admin/eval/run', { method: 'POST', headers: authHeaders() });
+    const res = await fetch('/api/v1/admin/eval/run', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(),
+    });
     const data = await res.json();
     setEvalResults(data.results || []);
     setEvalPassRate(data.passRate ?? null);
   };
 
   const mutateAndRefresh = async (url: string, method: 'POST' | 'PUT' | 'PATCH', body: unknown, okMsg: string) => {
-    const res = await fetch(url, { method, headers: authHeaders(), body: JSON.stringify(body) });
+    const res = await fetch(url, {
+      method,
+      credentials: 'include',
+      headers: authHeaders(),
+      body: JSON.stringify(body),
+    });
     const data = await res.json();
     if (!res.ok) {
       setStatusBanner(`Error: ${data.error || 'Update failed'}`);
@@ -312,20 +365,54 @@ export function AdminLabView({
     await loadAdminData();
   };
 
+  const previewConfigDomain = async (domainKey: ConfigDomainKey, value: unknown) => {
+    const res = await fetch(`/api/v1/admin/config/${domainKey}/preview`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders(),
+      body: JSON.stringify({ value }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { valid: false, error: data.error || 'Validation failed' };
+    }
+    return data;
+  };
+
+  const exportAudit = async (format: 'csv' | 'json') => {
+    const res = await fetch(`/api/v1/admin/audit/export?format=${format}`, {
+      credentials: 'include',
+      headers: authHeaders(false),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: 'Export failed' }));
+      setStatusBanner(`Error: ${err.error || 'Audit export failed'}`);
+      return;
+    }
+    const content = await res.text();
+    const blob = new Blob([content], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cosmic_audit_log.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const pendingBooks = books.filter((b) => b.status !== 'approved_published');
 
   const tabs: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }>; visible: boolean }[] = [
-    { id: 'overview', label: 'Overview & Telemetry', icon: Activity, visible: hasPerm('admin.dashboard') },
-    { id: 'users', label: 'Users & RBAC', icon: Users, visible: hasPerm('users.read') },
-    { id: 'modules', label: 'Modules & Presets', icon: Layers, visible: hasPerm('modules.write') },
-    { id: 'ai', label: 'AI & Prompts', icon: Cpu, visible: hasPerm('prompts.write') || hasPerm('ai.test') },
-    { id: 'methodology', label: 'Methodology & Billing', icon: Sliders, visible: hasPerm('methodology.write') || hasPerm('plans.write') },
-    { id: 'cms_flags', label: 'CMS, Flags & Support', icon: Settings2, visible: hasPerm('cms.write') || hasPerm('flags.write') || hasPerm('support.write') },
-    { id: 'ingestion', label: 'Ingestion & Collections', icon: FileUp, visible: hasPerm('knowledge.write') },
-    { id: 'review', label: `OCR Review (${pendingBooks.length})`, icon: ShieldCheck, visible: hasPerm('knowledge.write') },
-    { id: 'graph', label: 'Knowledge Graph', icon: Network, visible: hasPerm('ai.test') || hasPerm('knowledge.write') },
+    { id: 'overview', label: 'Overview & Telemetry', icon: Activity, visible: hasAnyPerm('admin.dashboard', 'config.read', 'telemetry.read') },
+    { id: 'users', label: 'Users & RBAC', icon: Users, visible: hasAnyPerm('users.read', 'users.create', 'users.suspend', 'users.roles.manage', 'roles.write') },
+    { id: 'modules', label: 'Modules & Presets', icon: Layers, visible: hasAnyPerm('modules.manage', 'modules.write') },
+    { id: 'ai', label: 'AI & Prompts', icon: Cpu, visible: hasAnyPerm('ai.prompts.manage', 'prompts.write', 'ai.test') },
+    { id: 'methodology', label: 'Methodology & Billing', icon: Sliders, visible: hasAnyPerm('methodologies.manage', 'methodology.write', 'subscriptions.manage', 'plans.write') },
+    { id: 'cms_flags', label: 'CMS, Flags & Support', icon: Settings2, visible: hasAnyPerm('cms.write', 'flags.write', 'config.update', 'support.write') },
+    { id: 'ingestion', label: 'Ingestion & Collections', icon: FileUp, visible: hasAnyPerm('knowledge.manage', 'knowledge.write') },
+    { id: 'review', label: `OCR Review (${pendingBooks.length})`, icon: ShieldCheck, visible: hasAnyPerm('knowledge.manage', 'knowledge.write') },
+    { id: 'graph', label: 'Knowledge Graph', icon: Network, visible: hasAnyPerm('ai.test', 'knowledge.read', 'knowledge.manage', 'knowledge.write') },
     { id: 'rag', label: 'RAG & Golden Eval', icon: FlaskConical, visible: hasPerm('ai.test') },
-    { id: 'audit', label: 'Audit Trail', icon: Search, visible: hasPerm('audit.read') },
+    { id: 'audit', label: 'Audit Trail', icon: Search, visible: hasAnyPerm('audit.read', 'audit.export') },
   ];
 
   return (
@@ -356,36 +443,66 @@ export function AdminLabView({
         </div>
       )}
 
-      {/* Control Center Navigation Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {tabs
-          .filter((t) => t.visible)
-          .map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                  tab === t.id
-                    ? 'bg-[#171B35] dark:bg-[#6957A5] text-white'
-                    : 'bg-[#EEE8DC] dark:bg-[#222A4A] text-[#252633] dark:text-[#D5D2E3]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+      {/* Control Center Navigation Tabs + Filter */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {tabs
+            .filter((t) => t.visible && (!tabFilter.trim() || t.label.toLowerCase().includes(tabFilter.toLowerCase())))
+            .map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
+                  className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                    tab === t.id
+                      ? 'bg-[#171B35] dark:bg-[#6957A5] text-white'
+                      : 'bg-[#EEE8DC] dark:bg-[#222A4A] text-[#252633] dark:text-[#D5D2E3]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+        </div>
+        <input
+          type="text"
+          value={tabFilter}
+          onChange={(e) => setTabFilter(e.target.value)}
+          placeholder="Filter admin tools..."
+          className="h-9 px-3 rounded-xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] text-xs w-full sm:w-44 shrink-0"
+        />
       </div>
 
       {tab === 'overview' && (
         <AdminOverviewTelemetryTab
           overview={overview}
-          canRollback={hasPerm('flags.write')}
-          onRollback={(version) =>
-            mutateAndRefresh('/api/v1/admin/config/rollback', 'POST', { version }, `Rolled back live platform configuration to v${version}.`)
+          telemetryData={telemetryData}
+          fullConfig={adminFullConfig}
+          canRollback={hasAnyPerm('config.rollback', 'flags.write')}
+          canManagePricing={hasPerm('ai.models.manage')}
+          canBackupDb={currentUser?.role === 'super_admin' || currentUser?.role === 'admin'}
+          canManageConfig={hasAnyPerm('config.update', 'flags.write')}
+          onRollback={async (version) => {
+            setPendingRollbackVersion(version);
+          }}
+          onFilterTelemetry={fetchTelemetryFiltered}
+          onCreatePricing={(p) =>
+            mutateAndRefresh('/api/v1/admin/pricing', 'POST', p, `Activated model pricing ${p.version} for ${p.model}.`)
+          }
+          onBackupDb={() =>
+            mutateAndRefresh('/api/v1/admin/database/backup', 'POST', {}, 'Verified SQLite integrity and created online backup.')
+          }
+          onPreviewConfigDomain={previewConfigDomain}
+          onApplyConfigDomain={(domainKey, value, expectedVersion, summary) =>
+            mutateAndRefresh(
+              `/api/v1/admin/config/${domainKey}`,
+              'PUT',
+              { value, expectedVersion, summary },
+              `Committed validated config revision for "${domainKey}".`
+            )
           }
         />
       )}
@@ -394,8 +511,8 @@ export function AdminLabView({
         <AdminUsersRolesTab
           users={users}
           rolePermissions={adminFullConfig.rolePermissions}
-          canWriteUsers={hasPerm('users.write')}
-          canWriteRoles={hasPerm('roles.write')}
+          canWriteUsers={hasAnyPerm('users.create', 'users.suspend', 'users.update', 'users.write')}
+          canWriteRoles={hasAnyPerm('users.roles.manage', 'roles.write')}
           onCreateUser={(p) =>
             mutateAndRefresh('/api/v1/admin/users', 'POST', p, `Created account ${p.email} (${p.role}).`)
           }
@@ -438,8 +555,8 @@ export function AdminLabView({
           methodology={adminFullConfig.methodology}
           plans={adminFullConfig.plans}
           coupons={adminFullConfig.coupons}
-          canEditMethodology={hasPerm('methodology.write')}
-          canEditPlans={hasPerm('plans.write')}
+          canEditMethodology={hasAnyPerm('methodologies.manage', 'methodology.write')}
+          canEditPlans={hasAnyPerm('subscriptions.manage', 'plans.write')}
           onSaveMethodology={(m) =>
             mutateAndRefresh('/api/v1/admin/methodology', 'PUT', m, `Updated methodology to v${m.version}.`)
           }
@@ -456,8 +573,8 @@ export function AdminLabView({
         <AdminCmsFlagsSupportTab
           config={adminFullConfig}
           tickets={tickets}
-          canEditCms={hasPerm('cms.write')}
-          canEditFlags={hasPerm('flags.write')}
+          canEditCms={hasAnyPerm('cms.write', 'config.update')}
+          canEditFlags={hasAnyPerm('flags.write', 'config.update')}
           canEditSupport={hasPerm('support.write')}
           onSaveCms={(cms) => mutateAndRefresh('/api/v1/admin/cms', 'PUT', cms, 'Published CMS copy, banner, and widgets.')}
           onSaveFlags={(flags) =>
@@ -524,75 +641,74 @@ export function AdminLabView({
                   className="w-full h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
                 />
               </label>
-              <label className="font-semibold space-y-1">
-                <span>Collection</span>
-                <select
-                  value={collectionId}
-                  onChange={(e) => setCollectionId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                >
-                  {collections.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="font-semibold space-y-1">
-                <span>Domain</span>
-                <select
-                  value={domain}
-                  onChange={(e) => setDomain(e.target.value as DomainId)}
-                  className="w-full h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                >
-                  <option value="astrology">Astrology / Jyotish</option>
-                  <option value="scriptures">Vedas & Gita</option>
-                  <option value="lalkitab">Lal Kitab</option>
-                  <option value="vastu">Vastu Shastra</option>
-                  <option value="numerology">Numerology</option>
-                  <option value="samudrika">Samudrika</option>
-                  <option value="panchang">Panchang / Muhurta</option>
-                  <option value="gemstones">Gemstones / Ratna</option>
-                  <option value="psychology">Behavioral Psychology</option>
-                </select>
-              </label>
-              <label className="font-semibold space-y-1">
-                <span>Source Reliability</span>
-                <select
-                  value={sourceReliability}
-                  onChange={(e) => setSourceReliability(e.target.value as SourceReliability)}
-                  className="w-full h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                >
-                  <option value="primary_canonical">Primary Canonical</option>
-                  <option value="critical_edition">Critical Edition</option>
-                  <option value="peer_reviewed">Peer-Reviewed Study</option>
-                  <option value="modern_commentary">Modern Commentary</option>
-                </select>
-              </label>
-              <label className="font-semibold space-y-1">
-                <span>Rights Scope</span>
-                <select
-                  value={rightsScope}
-                  onChange={(e) => setRightsScope(e.target.value as RightsScope)}
-                  className="w-full h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                >
-                  <option value="public_domain">Public Domain</option>
-                  <option value="private_licensed">Private Licensed</option>
-                  <option value="research_only">Research Only</option>
-                </select>
-              </label>
-              <label className="font-semibold space-y-1">
-                <span>OCR Confidence ({(ocrConfidence * 100).toFixed(0)}%)</span>
-                <input
-                  type="range"
+              <CosmicSelect
+                label="Collection"
+                value={collectionId}
+                leadingIcon={<BookMarked className="w-3.5 h-3.5" />}
+                onChange={(val) => setCollectionId(val)}
+                options={collections.map((c) => ({
+                  value: c.id,
+                  label: c.name,
+                  description: `${c.domain} collection`,
+                }))}
+              />
+              <CosmicSelect
+                label="Domain"
+                value={domain}
+                leadingIcon={<Compass className="w-3.5 h-3.5" />}
+                onChange={(val) => setDomain(val as DomainId)}
+                options={[
+                  { value: 'astrology', label: 'Astrology / Jyotish', tone: 'cosmic' },
+                  { value: 'scriptures', label: 'Vedas & Gita', tone: 'caution' },
+                  { value: 'lalkitab', label: 'Lal Kitab', tone: 'negative' },
+                  { value: 'vastu', label: 'Vastu Shastra', tone: 'positive' },
+                  { value: 'numerology', label: 'Numerology', tone: 'analytical' },
+                  { value: 'samudrika', label: 'Samudrika', tone: 'cosmic' },
+                  { value: 'panchang', label: 'Panchang / Muhurta', tone: 'positive' },
+                  { value: 'gemstones', label: 'Gemstones / Ratna', tone: 'caution' },
+                  { value: 'psychology', label: 'Behavioral Psychology', tone: 'analytical' },
+                ]}
+              />
+              <CosmicSelect
+                label="Source Reliability"
+                value={sourceReliability}
+                leadingIcon={<ShieldCheck className="w-3.5 h-3.5" />}
+                onChange={(val) => setSourceReliability(val as SourceReliability)}
+                options={[
+                  { value: 'primary_canonical', label: 'Primary Canonical', description: 'Root classical text', tone: 'positive' },
+                  { value: 'critical_edition', label: 'Critical Edition', description: 'Peer-collated manuscript edition', tone: 'analytical' },
+                  { value: 'peer_reviewed', label: 'Peer-Reviewed Study', description: 'Empirical academic source', tone: 'positive' },
+                  { value: 'modern_commentary', label: 'Modern Commentary', description: 'Interpretive synthesis', tone: 'cosmic' },
+                ]}
+              />
+              <CosmicSelect
+                label="Rights Scope"
+                value={rightsScope}
+                leadingIcon={<Scale className="w-3.5 h-3.5" />}
+                onChange={(val) => setRightsScope(val as RightsScope)}
+                options={[
+                  { value: 'public_domain', label: 'Public Domain', description: 'Unrestricted open corpus', tone: 'positive' },
+                  { value: 'private_licensed', label: 'Private Licensed', description: 'Curated licensed ingestion', tone: 'cosmic' },
+                  { value: 'research_only', label: 'Research Only', description: 'Requires research opt-in', tone: 'caution' },
+                ]}
+              />
+              <div className="sm:col-span-2 lg:col-span-1 pt-0.5">
+                <CosmicSlider
+                  label="OCR Confidence"
+                  value={ocrConfidence}
                   min={0.7}
                   max={1}
                   step={0.01}
-                  value={ocrConfidence}
-                  onChange={(e) => setOcrConfidence(Number(e.target.value))}
-                  className="w-full mt-2"
+                  onChange={setOcrConfidence}
+                  tone={ocrConfidence >= 0.95 ? 'positive' : ocrConfidence >= 0.85 ? 'caution' : 'negative'}
+                  formatValue={(v) =>
+                    `${(v * 100).toFixed(0)}% · ${
+                      v >= 0.95 ? 'Auto-Publish' : v >= 0.85 ? 'Staging Review' : 'Manual Check'
+                    }`
+                  }
+                  ticks={['70% Manual', '85% Staging', '95%+ Auto']}
                 />
-              </label>
+              </div>
             </div>
 
             <textarea
@@ -631,26 +747,30 @@ export function AdminLabView({
               <h4 className="font-display text-lg font-bold text-[#171B35] dark:text-white">
                 Knowledge Collections ({collections.length})
               </h4>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
                 <input
                   required
                   type="text"
                   value={newColName}
                   onChange={(e) => setNewColName(e.target.value)}
                   placeholder="New collection name..."
-                  className="flex-1 h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+                  className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
                 />
-                <select
-                  value={newColDomain}
-                  onChange={(e) => setNewColDomain(e.target.value as DomainId)}
-                  className="h-9 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E]"
-                >
-                  <option value="astrology">astrology</option>
-                  <option value="scriptures">scriptures</option>
-                  <option value="vastu">vastu</option>
-                  <option value="psychology">psychology</option>
-                </select>
-                <button type="submit" className="h-9 px-3 rounded-lg bg-[#6957A5] text-white font-bold cursor-pointer">
+                <div className="w-40 shrink-0">
+                  <CosmicSelect
+                    ariaLabel="New Collection Domain"
+                    size="sm"
+                    value={newColDomain}
+                    onChange={(val) => setNewColDomain(val as DomainId)}
+                    options={[
+                      { value: 'astrology', label: 'Astrology', tone: 'cosmic' },
+                      { value: 'scriptures', label: 'Scriptures', tone: 'caution' },
+                      { value: 'vastu', label: 'Vastu', tone: 'positive' },
+                      { value: 'psychology', label: 'Psychology', tone: 'analytical' },
+                    ]}
+                  />
+                </div>
+                <button type="submit" className="h-9 px-3 rounded-lg bg-[#6957A5] text-white font-bold cursor-pointer shrink-0">
                   Add
                 </button>
               </div>
@@ -664,10 +784,13 @@ export function AdminLabView({
                 <p className="text-[#5A5C6E]">No failed ingestion jobs.</p>
               ) : (
                 failedJobs.map((job) => (
-                  <div key={job.id} className="rounded-xl border border-rose-500/30 p-3 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-bold">{job.title} ({job.fileFormat})</div>
-                      <div className="text-rose-600">{job.error}</div>
+                  <div key={job.id} className="rounded-xl border border-rose-500/35 bg-rose-500/6 p-3 flex items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#171B35] dark:text-white">{job.title} ({job.fileFormat})</span>
+                        <PolarityBadge compact tone="negative" label="Failed" />
+                      </div>
+                      <div className="text-rose-700 dark:text-rose-300">{job.error}</div>
                     </div>
                     <button
                       type="button"
@@ -707,10 +830,17 @@ export function AdminLabView({
                   key={b.id}
                   className="rounded-xl border border-[#DDD6C7] dark:border-[#2C345E] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                 >
-                  <div>
-                    <div className="font-bold text-sm text-[#171B35] dark:text-white">{b.title}</div>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-[#171B35] dark:text-white">{b.title}</span>
+                      <PolarityBadge
+                        compact
+                        tone={b.ocrConfidence >= 0.9 ? 'caution' : 'negative'}
+                        label={`OCR ${(b.ocrConfidence * 100).toFixed(0)}% · ${b.status}`}
+                      />
+                    </div>
                     <div className="text-[#5A5C6E] dark:text-[#B8B5C8]">
-                      {b.author} · {b.rightsScope} · {b.sourceReliability || 'edition'} · OCR {(b.ocrConfidence * 100).toFixed(0)}% · Status: {b.status}
+                      {b.author} · {b.rightsScope} · {b.sourceReliability || 'edition'}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -853,9 +983,11 @@ export function AdminLabView({
                       Expected: {er.expectedBehavior} · Top Score: {er.topScore}
                     </div>
                   </div>
-                  <span className={`font-mono font-bold shrink-0 ${er.passed ? 'text-[#0F766E] dark:text-[#34D399]' : 'text-rose-500'}`}>
-                    {er.passed ? 'PASS' : 'FAIL'}
-                  </span>
+                  <PolarityBadge
+                    compact
+                    tone={er.passed ? 'positive' : 'negative'}
+                    label={er.passed ? 'PASS' : 'FAIL'}
+                  />
                 </div>
               ))}
             </div>
@@ -865,9 +997,31 @@ export function AdminLabView({
 
       {tab === 'audit' && (
         <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-6 space-y-3">
-          <h3 className="font-display text-2xl font-bold text-[#171B35] dark:text-white">
-            Governance Audit Trail
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-2xl font-bold text-[#171B35] dark:text-white">
+              Governance Audit Trail ({auditLog.length})
+            </h3>
+            {hasPerm('audit.export') && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportAudit('csv')}
+                  className="h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportAudit('json')}
+                  className="h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export JSON</span>
+                </button>
+              </div>
+            )}
+          </div>
           <div className="divide-y divide-[#EEE8DC] dark:divide-[#262E54] text-xs">
             {auditLog.map((a) => (
               <div key={a.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -884,6 +1038,28 @@ export function AdminLabView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingRollbackVersion !== null}
+        title={`Restore settings to version ${pendingRollbackVersion ?? ''}?`}
+        message="This will revert live platform configuration (flags, modules, and methodology settings) back to the selected snapshot."
+        confirmLabel="Yes, restore settings"
+        cancelLabel="Cancel"
+        destructive
+        onCancel={() => setPendingRollbackVersion(null)}
+        onConfirm={async () => {
+          const target = pendingRollbackVersion;
+          setPendingRollbackVersion(null);
+          if (target !== null) {
+            await mutateAndRefresh(
+              '/api/v1/admin/config/rollback',
+              'POST',
+              { version: target },
+              `Restored live platform configuration to v${target}.`
+            );
+          }
+        }}
+      />
     </div>
   );
 }

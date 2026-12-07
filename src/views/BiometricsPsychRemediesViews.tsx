@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ShieldAlert } from 'lucide-react';
+import { Brain, CheckCircle2, Eye, Gem, Hand, ShieldAlert, Sparkles } from 'lucide-react';
+import {
+  GlossaryTerm,
+  PagePurposeHeader,
+} from '../components/AccessiblePrimitives';
 import { PalmDiagramSvg, SamudrikaFaceSvg } from '../components/ObservatoryVisualizers';
+import { PLANET_VISUALS, PolarityBadge, TONE_CLASSES } from '../components/SemanticIndicators';
 import { ThreeLensCard } from '../components/ThreeLensCard';
 import { BIG_FIVE_ITEMS } from '../engines/psychologyEngine';
 import type { BigFiveResult, HabitLogEntry } from '../types/cosmic';
@@ -97,6 +102,12 @@ export function PalmistrySamudrikaView({
 
   return (
     <div className="space-y-6">
+      <PagePurposeHeader
+        eyebrow="Cultural Reflection"
+        title={mode === 'palmistry' ? 'Palm Self-Check (Cultural Guide)' : 'Posture & Feature Guide'}
+        whatYouCanDo="Explore traditional symbols for self-reflection only. Palm lines and facial features never decide health, lifespan, or destiny."
+        nextStepHint="Tap any highlighted part of the diagram to read its cultural meaning and scientific reality side-by-side."
+      />
       {/* Explicit Ethical Boundary & Consent Banner */}
       <div className="rounded-2xl border border-[#0F766E]/45 bg-[#0F766E]/8 dark:bg-[#0F766E]/15 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
@@ -177,13 +188,14 @@ export function PalmistrySamudrikaView({
                   key={id}
                   type="button"
                   onClick={() => (mode === 'palmistry' ? setSelectedPalm(id) : setSelectedFace(id))}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
                     active
-                      ? 'bg-[#6957A5] text-white'
-                      : 'bg-[#EEE8DC] dark:bg-[#222A4A] text-[#252633] dark:text-[#D5D2E3]'
+                      ? 'bg-[#6957A5] border-[#6957A5] text-white'
+                      : 'bg-white dark:bg-[#1D2240] border-[#DDD6C7] dark:border-[#2C345E] text-[#252633] dark:text-[#D5D2E3] hover:border-[#6957A5]'
                   }`}
                 >
-                  {item.title.split(' (')[0]}
+                  {mode === 'palmistry' ? <Hand className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{item.title.split(' (')[0]}</span>
                 </button>
               );
             })}
@@ -232,14 +244,20 @@ export function PsychologyView({
 
   return (
     <div className="space-y-6">
+      <PagePurposeHeader
+        eyebrow="Mind & Habits"
+        title="Personality Style & Daily Habits"
+        whatYouCanDo="Answer 10 quick self-reflection questions to see your everyday work and communication style, then save one small daily habit step."
+        nextStepHint="Adjust the 1–5 sliders below and tap Score Reflection to see your summary."
+      />
       <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-2xl font-bold text-[#171B35] dark:text-white">
-              IPIP Big Five Reflection & Habit Trigger Studio
+              <GlossaryTerm term="Big Five" lookup="big_five" /> Reflection & Daily Habit Log
             </h2>
             <p className="text-xs text-[#5A5C6E] dark:text-[#B8B5C8]">
-              10-item self-report reflection (1 = Strongly Disagree, 5 = Strongly Agree). Strictly non-clinical.
+              10-item self-check (1 = Strongly Disagree, 5 = Strongly Agree). For everyday insight, not medical care.
             </p>
           </div>
           <div className="flex gap-2">
@@ -305,23 +323,30 @@ export function PsychologyView({
               Trait Profile
             </h3>
             <div className="space-y-3">
-              {result.scores.map((s) => (
-                <div key={s.trait} className="space-y-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="font-bold text-[#171B35] dark:text-white">{s.trait}</span>
-                    <span className="font-mono-tabular font-semibold">
-                      {s.score}/100 · {s.band}
-                    </span>
+              {result.scores.map((s) => {
+                const bandTone = s.band === 'High' ? 'positive' : s.band === 'Balanced' ? 'cosmic' : 'caution';
+                return (
+                  <div key={s.trait} className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#171B35] dark:text-white inline-flex items-center gap-1.5">
+                        <Brain className="w-3.5 h-3.5 text-[#6957A5] dark:text-[#C5A46D]" />
+                        <span>{s.trait}</span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <PolarityBadge tone={bandTone} label={s.band} compact />
+                        <span className="font-mono-tabular font-bold">{s.score}/100</span>
+                      </div>
+                    </div>
+                    <div className="h-2.5 rounded-full bg-[#EEE8DC] dark:bg-[#222A4A] overflow-hidden">
+                      <div
+                        className={`h-full ${TONE_CLASSES[bandTone].bar}`}
+                        style={{ width: `${s.score}%` }}
+                      />
+                    </div>
+                    <p className="text-[#5A5C6E] dark:text-[#B8B5C8]">{s.strength}</p>
                   </div>
-                  <div className="h-2.5 rounded-full bg-[#EEE8DC] dark:bg-[#222A4A] overflow-hidden">
-                    <div
-                      className="h-full bg-[#6957A5] dark:bg-[#C5A46D]"
-                      style={{ width: `${s.score}%` }}
-                    />
-                  </div>
-                  <p className="text-[#5A5C6E] dark:text-[#B8B5C8]">{s.strength}</p>
-                </div>
-              ))}
+                );
+              })}
             </div>
             <p className="text-[11px] text-[#5A5C6E] dark:text-[#9E9AB6] border-t border-[#EEE8DC] dark:border-[#262E54] pt-3">
               {result.limitationsNotice}
@@ -400,23 +425,34 @@ export function GemstonesRemediesView({ onOpenCitation }: { onOpenCitation: (cid
   const [zeroCostOnly, setZeroCostOnly] = useState(true);
 
   const gems = [
-    { planet: 'Sun (Surya)', ratna: 'Ruby (Manikya)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Morning sunlight walk + truthful speech + offering water to plants' },
-    { planet: 'Moon (Chandra)', ratna: 'Pearl (Moti)', mineral: 'Organic CaCO3 · Mohs 2.5–4.5', zeroCost: 'Calm evening hydration + journaling + caring for elders' },
-    { planet: 'Jupiter (Guru)', ratna: 'Yellow Sapphire (Pukhraj)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Mentoring younger learners + donating books + ethical study' },
-    { planet: 'Saturn (Shani)', ratna: 'Blue Sapphire (Neelam)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Punctual discipline + service to laborers + humility' },
-    { planet: 'Mercury (Budha)', ratna: 'Emerald (Panna)', mineral: 'Beryl Be3Al2(SiO3)6 · Mohs 7.5–8', zeroCost: 'Listening carefully before speaking + mindful writing' },
+    { id: 'sun', planet: 'Sun (Surya)', ratna: 'Ruby (Manikya)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Morning sunlight walk + truthful speech + offering water to plants' },
+    { id: 'moon', planet: 'Moon (Chandra)', ratna: 'Pearl (Moti)', mineral: 'Organic CaCO3 · Mohs 2.5–4.5', zeroCost: 'Calm evening hydration + journaling + caring for elders' },
+    { id: 'jupiter', planet: 'Jupiter (Guru)', ratna: 'Yellow Sapphire (Pukhraj)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Mentoring younger learners + donating books + ethical study' },
+    { id: 'saturn', planet: 'Saturn (Shani)', ratna: 'Blue Sapphire (Neelam)', mineral: 'Corundum Al2O3 · Mohs 9', zeroCost: 'Punctual discipline + service to laborers + humility' },
+    { id: 'mercury', planet: 'Mercury (Budha)', ratna: 'Emerald (Panna)', mineral: 'Beryl Be3Al2(SiO3)6 · Mohs 7.5–8', zeroCost: 'Listening carefully before speaking + mindful writing' },
   ];
 
   return (
     <div className="space-y-6">
+      <PagePurposeHeader
+        eyebrow="Calm Practices"
+        title="Gemstones & Zero-Cost Everyday Remedies"
+        whatYouCanDo="See honest mineral facts alongside free, practical habits of kindness and focus — with zero pressure to buy anything."
+        nextStepHint="Keep 'Highlight Zero-Cost Practices' checked for simple daily actions, or uncheck it to compare gemstone minerals."
+      />
       <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-2xl font-bold text-[#171B35] dark:text-white">
-            Ratna Pariksha, Mineralogy & Ethical Remedies
-          </h2>
-          <p className="text-xs text-[#5A5C6E] dark:text-[#B8B5C8]">
-            Prioritizes zero-cost behavioral, charitable (Dana), and contemplative remedies over commercial gemstone purchases.
-          </p>
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
+            <Gem className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#171B35] dark:text-white">
+              Gemstone Facts & Kind Habits (<GlossaryTerm term="Upaya" lookup="upaya" />)
+            </h2>
+            <p className="text-xs text-[#5A5C6E] dark:text-[#B8B5C8]">
+              Always prioritizes free, ethical daily habits and generosity over buying expensive stones.
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
@@ -424,7 +460,7 @@ export function GemstonesRemediesView({ onOpenCitation }: { onOpenCitation: (cid
               type="checkbox"
               checked={zeroCostOnly}
               onChange={(e) => setZeroCostOnly(e.target.checked)}
-              className="w-4 h-4 accent-[#0F766E]"
+              className="w-4 h-4 accent-[#059669]"
             />
             <span>Highlight Zero-Cost Practices</span>
           </label>
@@ -441,7 +477,7 @@ export function GemstonesRemediesView({ onOpenCitation }: { onOpenCitation: (cid
       <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
-            <tr className="border-b border-[#DDD6C7] dark:border-[#2C345E] text-[#5A5C6E]">
+            <tr className="border-b border-[#DDD6C7] dark:border-[#2C345E] text-[#5A5C6E] dark:text-[#9E9AB6]">
               <th className="py-2 pr-3">Planetary Archetype</th>
               {!zeroCostOnly && <th className="py-2 pr-3">Traditional Ratna</th>}
               {!zeroCostOnly && <th className="py-2 pr-3">Mineralogy (Verified)</th>}
@@ -449,14 +485,31 @@ export function GemstonesRemediesView({ onOpenCitation }: { onOpenCitation: (cid
             </tr>
           </thead>
           <tbody className="divide-y divide-[#EEE8DC] dark:divide-[#262E54]">
-            {gems.map((g) => (
-              <tr key={g.planet} className="h-11">
-                <td className="py-2.5 pr-3 font-bold text-[#171B35] dark:text-white">{g.planet}</td>
-                {!zeroCostOnly && <td className="py-2.5 pr-3">{g.ratna}</td>}
-                {!zeroCostOnly && <td className="py-2.5 pr-3 font-mono">{g.mineral}</td>}
-                <td className="py-2.5 text-[#0F766E] dark:text-[#34D399] font-medium">{g.zeroCost}</td>
-              </tr>
-            ))}
+            {gems.map((g) => {
+              const pv = PLANET_VISUALS[g.id];
+              return (
+                <tr key={g.planet} className="h-12">
+                  <td className="py-2.5 pr-3">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-6 h-6 rounded-md border flex items-center justify-center text-sm font-bold shrink-0 ${pv?.accentClass || ''}`}
+                      >
+                        {pv?.glyph}
+                      </span>
+                      <span className="font-bold text-[#171B35] dark:text-white">{g.planet}</span>
+                    </div>
+                  </td>
+                  {!zeroCostOnly && <td className="py-2.5 pr-3 font-medium">{g.ratna}</td>}
+                  {!zeroCostOnly && <td className="py-2.5 pr-3 font-mono">{g.mineral}</td>}
+                  <td className="py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>{g.zeroCost}</span>
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

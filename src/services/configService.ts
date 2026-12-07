@@ -42,6 +42,7 @@ export async function loadBootstrapConfig(authToken?: string | null): Promise<Bo
         plans: data.plans || fallbackConfig.plans,
         cms: data.cms || fallbackConfig.cms,
         flags: data.flags || fallbackConfig.flags,
+        languages: data.languages || fallbackConfig.languages,
       },
       collections: data.collections || DEFAULT_COLLECTIONS,
       adminClaimed: Boolean(data.adminClaimed),

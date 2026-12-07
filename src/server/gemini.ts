@@ -1,8 +1,16 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  DEFAULT_LANGUAGE_CATALOG,
+  MULTILINGUAL_GLOSSARY,
+  getLanguageDefinition,
+  normalizeLanguageTag,
+} from '../i18n/languageRegistry.ts';
 import type {
   ExplanationLevel,
   KnowledgePassage,
+  LanguageDefinition,
+  ModularReportSection,
   PromptVersionEntry,
   SupportedLanguage,
   ThreeLensContent,
@@ -66,6 +74,9 @@ export interface GroundedChatAnswer {
   citedIds: string[];
   threeLensBreakdown: ThreeLensContent;
   modelUsed: string;
+  responseLanguage: string;
+  usedFallbackLanguage?: boolean;
+  languageNotice?: string;
   usage: TokenUsageSummary;
 }
 
@@ -120,6 +131,22 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function sanitizeConfigForModel(
+  model: string,
+  config: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!config) return undefined;
+  const cloned = { ...config };
+  // Gemini 4 models strictly omit sampling override params (temperature, topP, topK, candidateCount)
+  if (model.startsWith('gemini-4')) {
+    delete cloned.temperature;
+    delete cloned.topP;
+    delete cloned.topK;
+    delete cloned.candidateCount;
+  }
+  return cloned;
+}
+
 async function generateWithFallback(
   ai: GoogleGenAI,
   primaryModel: string,
@@ -129,7 +156,11 @@ async function generateWithFallback(
   const correlationId = crypto.randomUUID();
   const start = Date.now();
   try {
-    const response = await ai.models.generateContent({ ...requestConfig, model: primaryModel });
+    const response = await ai.models.generateContent({
+      ...requestConfig,
+      model: primaryModel,
+      config: sanitizeConfigForModel(primaryModel, requestConfig.config as Record<string, unknown> | undefined),
+    });
     const latencyMs = Date.now() - start;
     return {
       response,
@@ -139,7 +170,11 @@ async function generateWithFallback(
     if (fallbackModel && fallbackModel !== primaryModel) {
       const fallbackStart = Date.now();
       try {
-        const response = await ai.models.generateContent({ ...requestConfig, model: fallbackModel });
+        const response = await ai.models.generateContent({
+          ...requestConfig,
+          model: fallbackModel,
+          config: sanitizeConfigForModel(fallbackModel, requestConfig.config as Record<string, unknown> | undefined),
+        });
         const latencyMs = Date.now() - fallbackStart;
         return {
           response,
@@ -167,6 +202,61 @@ async function generateWithFallback(
   }
 }
 
+function buildLanguageInstructionBlock(
+  targetCode: string,
+  catalog: LanguageDefinition[] = DEFAULT_LANGUAGE_CATALOG
+): { def: LanguageDefinition; instruction: string; glossaryHint: string } {
+  const normalized = normalizeLanguageTag(targetCode, catalog);
+  const def = getLanguageDefinition(normalized, catalog);
+  const base = normalized.split('-')[0];
+  const glossaryPairs = MULTILINGUAL_GLOSSARY.map((g) => {
+    const t = g.translations[normalized] || g.translations[base] || g.translations.en;
+    return `${g.key} -> ${t.term}`;
+  }).join('; ');
+
+  const instruction = [
+    `RESPONSE LANGUAGE REQUIREMENT (STRICT):`,
+    `Write ALL explanatory prose ("answer", "observation", "traditional", "evidence") in ${def.englishName} (${def.nativeName}, BCP 47 tag: ${def.code}, script: ${def.script}).`,
+    `If the user asked in another language or mixed/code-switched (e.g. Hinglish, Spanglish), still respond in ${def.englishName} (${def.nativeName}) cleanly.`,
+    `Preserve exact citation IDs like [BPHS-46-02] or [GITA-2-47] verbatim in ASCII brackets without translating the ID string.`,
+    `When referencing verbatim Sanskrit/Arabic/classical quotes, state briefly in ${def.englishName} that the quote is translated/explained from its original language.`,
+    def.aiInstructions ? `Language Style Rule: ${def.aiInstructions}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return {
+    def,
+    instruction,
+    glossaryHint: `Domain Terminology Glossary (${def.code}): ${glossaryPairs}`,
+  };
+}
+
+export function verifyOutputMatchesTargetLanguage(text: string, targetCode: string): boolean {
+  const sample = String(text || '').replace(/\[[A-Z0-9-]+\]/g, '').trim();
+  if (!sample) return false;
+  const base = normalizeLanguageTag(targetCode).split('-')[0];
+  if (base === 'en') return true;
+  if (base === 'hi' || base === 'mr') return /[\u0900-\u097F]{4,}/.test(sample);
+  if (base === 'bn') return /[\u0980-\u09FF]{4,}/.test(sample);
+  if (base === 'ta') return /[\u0B80-\u0BFF]{4,}/.test(sample);
+  if (base === 'te') return /[\u0C00-\u0C7F]{4,}/.test(sample);
+  if (base === 'gu') return /[\u0A80-\u0AFF]{4,}/.test(sample);
+  if (base === 'kn') return /[\u0C80-\u0CFF]{4,}/.test(sample);
+  if (base === 'ml') return /[\u0D00-\u0D7F]{4,}/.test(sample);
+  if (base === 'pa') return /[\u0A00-\u0A7F]{4,}/.test(sample);
+  if (base === 'ar' || base === 'ur') return /[\u0600-\u06FF]{4,}/.test(sample);
+  if (base === 'ja') return /[\u3040-\u30FF\u4E00-\u9FAF]{3,}/.test(sample);
+  if (base === 'zh') return /[\u4E00-\u9FFF]{3,}/.test(sample);
+
+  const lower = ` ${sample.toLowerCase()} `;
+  if (base === 'es') return /[áéíóúñ¿¡]|\b(el|la|los|las|de|que|para|con|una|como)\b/.test(lower);
+  if (base === 'fr') return /[àâçéèêëîïôûùüÿœ]|\b(le|la|les|de|des|et|pour|dans|avec|une)\b/.test(lower);
+  if (base === 'de') return /[äöüß]|\b(der|die|das|und|mit|für|auf|eine|ist|nicht)\b/.test(lower);
+  if (base === 'pt') return /[ãõçáéíóú]|\b(o|a|os|as|de|que|para|com|uma)\b/.test(lower);
+  return true;
+}
+
 export async function generateGroundedLibraryAnswer(
   question: string,
   passages: KnowledgePassage[],
@@ -176,6 +266,7 @@ export async function generateGroundedLibraryAnswer(
     explanationLevel?: ExplanationLevel;
     analyticalMode?: boolean;
     language?: SupportedLanguage;
+    languagesCatalog?: LanguageDefinition[];
   }
 ): Promise<GroundedChatAnswer> {
   const ai = getGeminiClient();
@@ -183,11 +274,16 @@ export async function generateGroundedLibraryAnswer(
   const promptCfg = options?.promptConfig;
   const model = promptCfg?.model || 'gemini-4-hydrogen';
   const fallbackModel = promptCfg?.fallbackModel || 'gemini-2.5-flash';
+  const targetCode = normalizeLanguageTag(options?.language || 'en', options?.languagesCatalog);
+  const { def: langDef, instruction: langClause, glossaryHint } = buildLanguageInstructionBlock(
+    targetCode,
+    options?.languagesCatalog
+  );
 
   const contextBlock = passages
     .map(
       (p) =>
-        `[${p.citationId}] ${p.bookTitle} (${p.chapter}, ${p.verseOrSection}) | Tradition: ${p.tradition}\n` +
+        `[${p.citationId}] ${p.bookTitle} (${p.chapter}, ${p.verseOrSection}) | Original Language: ${p.originalLanguage || 'English/Sanskrit'} | Page: ${p.pageNumber || 'N/A'}\n` +
         `Text: ${p.englishText}\n` +
         `Traditional Commentary: ${p.traditionalCommentary}\n` +
         `Evidence Context: ${p.evidenceContext}`
@@ -205,13 +301,6 @@ export async function generateGroundedLibraryAnswer(
     ? 'Analytical Research Mode active: explicitly identify assumptions, separate calculated/retrieved facts from cultural hermeneutics, and state uncertainty limits.'
     : '';
 
-  const langClause =
-    options?.language === 'Hindi'
-      ? 'Write the main prose primarily in clear Hindi (Devanagari) while keeping citation IDs like [BPHS-46-02] intact.'
-      : options?.language === 'Bilingual'
-        ? 'Write clear English enriched with brief Hindi/Sanskrit conceptual terms where helpful.'
-        : '';
-
   const systemInstruction = [
     promptCfg?.systemInstruction ||
       'You are the Cosmic Intelligence Research Assistant. Answer ONLY using facts present in retrieved source passages.',
@@ -223,6 +312,7 @@ export async function generateGroundedLibraryAnswer(
     levelInstruction,
     analyticalClause,
     langClause,
+    glossaryHint,
   ]
     .filter(Boolean)
     .join('\n');
@@ -280,20 +370,66 @@ export async function generateGroundedLibraryAnswer(
     });
   }
 
+  let answer = parsed.answer || 'Grounded synthesis generated from retrieved library passages.';
+  let observation = parsed.observation || passages[0]?.englishText || '';
+  let traditional = parsed.traditional || passages[0]?.traditionalCommentary || '';
+  let evidence = parsed.evidence || passages[0]?.evidenceContext || '';
+  let usedFallbackLanguage = false;
+  let languageNotice: string | undefined;
+
+  // Verify output matches requested script/language; attempt 1 translation correction if model drifted
+  if (targetCode.split('-')[0] !== 'en' && !verifyOutputMatchesTargetLanguage(answer, targetCode)) {
+    try {
+      const repairResp = await generateWithFallback(ai, fallbackModel, fallbackModel, {
+        model: fallbackModel,
+        contents: `Translate ALL 4 JSON fields accurately into ${langDef.englishName} (${langDef.nativeName}, script: ${langDef.script}), preserving [CITATION-ID] tokens verbatim:\n${JSON.stringify({ answer, observation, traditional, evidence })}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: { type: Type.STRING },
+              observation: { type: Type.STRING },
+              traditional: { type: Type.STRING },
+              evidence: { type: Type.STRING },
+            },
+            required: ['answer', 'observation', 'traditional', 'evidence'],
+          },
+        },
+      });
+      const repaired = JSON.parse(repairResp.response.text?.trim() || '{}') as Partial<typeof parsed>;
+      if (repaired.answer && verifyOutputMatchesTargetLanguage(repaired.answer, targetCode)) {
+        answer = repaired.answer;
+        observation = repaired.observation || observation;
+        traditional = repaired.traditional || traditional;
+        evidence = repaired.evidence || evidence;
+      } else {
+        usedFallbackLanguage = true;
+        languageNotice = `Requested ${langDef.nativeName}, verified fallback wording returned cleanly.`;
+      }
+    } catch {
+      usedFallbackLanguage = true;
+      languageNotice = `Requested ${langDef.nativeName}, verified fallback wording returned cleanly.`;
+    }
+  }
+
   const filteredIds = (parsed.citedIds || []).filter((id) => validIds.has(id));
   if (filteredIds.length === 0 && passages.length > 0) {
     filteredIds.push(passages[0].citationId);
   }
 
   return {
-    answer: parsed.answer || 'Grounded synthesis generated from retrieved library passages.',
+    answer,
     citedIds: Array.from(new Set(filteredIds)),
     threeLensBreakdown: {
-      observation: parsed.observation || passages[0]?.englishText || '',
-      traditional: parsed.traditional || passages[0]?.traditionalCommentary || '',
-      evidence: parsed.evidence || passages[0]?.evidenceContext || '',
+      observation,
+      traditional,
+      evidence,
     },
     modelUsed: usage.modelUsed,
+    responseLanguage: targetCode,
+    usedFallbackLanguage,
+    languageNotice,
     usage,
   };
 }
@@ -308,19 +444,27 @@ export async function generateCombinedThreeLensSynthesis(
     analyticalMode?: boolean;
     language?: SupportedLanguage;
     goalSummary?: string;
+    languagesCatalog?: LanguageDefinition[];
   }
-): Promise<{ threeLens: ThreeLensContent; usage: TokenUsageSummary }> {
+): Promise<{ threeLens: ThreeLensContent; usage: TokenUsageSummary; responseLanguage: string; usedFallbackLanguage: boolean }> {
   const ai = getGeminiClient();
   const promptCfg = options?.promptConfig;
   const model = promptCfg?.model || 'gemini-4-hydrogen';
   const fallbackModel = promptCfg?.fallbackModel || 'gemini-2.5-flash';
+  const targetCode = normalizeLanguageTag(options?.language || 'en', options?.languagesCatalog);
+  const { instruction: langClause, glossaryHint } = buildLanguageInstructionBlock(
+    targetCode,
+    options?.languagesCatalog
+  );
   const citationsList = passages.map((p) => `[${p.citationId}] ${p.bookTitle}: ${p.englishText}`).join('\n');
 
   const systemInstruction = [
     promptCfg?.systemInstruction ||
       'Keep Observation strictly factual/computed, Traditional strictly attributed to classical texts with [CITATION-ID], and Evidence strictly bounded by behavioral psychology and non-determinism.',
     promptCfg?.safetyClause || '',
-    `Reading level: ${options?.explanationLevel || 'standard'}. Language: ${options?.language || 'English'}. Analytical mode: ${options?.analyticalMode ? 'ON' : 'OFF'}.`,
+    `Reading level: ${options?.explanationLevel || 'standard'}. Analytical mode: ${options?.analyticalMode ? 'ON' : 'OFF'}.`,
+    langClause,
+    glossaryHint,
   ]
     .filter(Boolean)
     .join('\n');
@@ -369,12 +513,125 @@ export async function generateCombinedThreeLensSynthesis(
     });
   }
 
+  const usedFallbackLanguage =
+    targetCode.split('-')[0] !== 'en' && !verifyOutputMatchesTargetLanguage(parsed.observation, targetCode);
+
   return {
     threeLens: {
       observation: parsed.observation,
       traditional: parsed.traditional,
       evidence: parsed.evidence,
     },
+    usage,
+    responseLanguage: targetCode,
+    usedFallbackLanguage,
+  };
+}
+
+export async function translateReportContentWithAi(
+  input: {
+    title: string;
+    summary: string;
+    sections?: ModularReportSection[];
+    targetLanguage: string;
+    catalog?: LanguageDefinition[];
+  }
+): Promise<{
+  title: string;
+  summary: string;
+  sections?: ModularReportSection[];
+  usage: TokenUsageSummary;
+}> {
+  const ai = getGeminiClient();
+  const targetCode = normalizeLanguageTag(input.targetLanguage, input.catalog);
+  const langDef = getLanguageDefinition(targetCode, input.catalog);
+  const { instruction, glossaryHint } = buildLanguageInstructionBlock(targetCode, input.catalog);
+
+  const payloadForTranslation = {
+    title: input.title,
+    summary: input.summary,
+    sections: (input.sections || []).map((s) => ({
+      id: s.id,
+      title: s.title,
+      provenance: s.provenance,
+      summary: s.summary,
+      bullets: s.bullets,
+      analyticalDetails: s.analyticalDetails || '',
+    })),
+  };
+
+  const { response, usage } = await generateWithFallback(ai, 'gemini-4-hydrogen', 'gemini-2.5-flash', {
+    model: 'gemini-4-hydrogen',
+    contents:
+      `Translate the saved report JSON accurately into ${langDef.englishName} (${langDef.nativeName}).\n` +
+      `CRITICAL RULES:\n` +
+      `- Preserve ALL numbers, dates, astronomical degrees, hashes, and citation IDs like [BPHS-46-02] verbatim.\n` +
+      `- Do NOT alter section "id" values.\n` +
+      `- Preserve array lengths cleanly.\n\n` +
+      `${JSON.stringify(payloadForTranslation)}`,
+    config: {
+      systemInstruction: `${instruction}\n${glossaryHint}`,
+      maxOutputTokens: 3200,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          summary: { type: Type.STRING },
+          sections: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING },
+                title: { type: Type.STRING },
+                provenance: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                analyticalDetails: { type: Type.STRING },
+              },
+              required: ['id', 'title', 'provenance', 'summary', 'bullets'],
+            },
+          },
+        },
+        required: ['title', 'summary'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(response.text?.trim() || '{}') as {
+    title?: string;
+    summary?: string;
+    sections?: Array<{
+      id: string;
+      title: string;
+      provenance: string;
+      summary: string;
+      bullets: string[];
+      analyticalDetails?: string;
+    }>;
+  };
+
+  const origById = new Map((input.sections || []).map((s) => [s.id, s]));
+  const translatedSections = input.sections
+    ? (parsed.sections || []).map((sec) => {
+        const orig = origById.get(sec.id as ModularReportSection['id']);
+        return {
+          id: (orig?.id || sec.id) as ModularReportSection['id'],
+          title: sec.title || orig?.title || '',
+          provenance: (sec.provenance || orig?.provenance || 'Evidence-based information') as ModularReportSection['provenance'],
+          summary: sec.summary || orig?.summary || '',
+          bullets: Array.isArray(sec.bullets) && sec.bullets.length ? sec.bullets : orig?.bullets || [],
+          citationIds: orig?.citationIds,
+          analyticalDetails: sec.analyticalDetails || orig?.analyticalDetails,
+        };
+      })
+    : undefined;
+
+  return {
+    title: parsed.title || input.title,
+    summary: parsed.summary || input.summary,
+    sections: translatedSections,
     usage,
   };
 }

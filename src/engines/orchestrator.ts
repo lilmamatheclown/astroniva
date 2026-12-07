@@ -5,6 +5,8 @@ import { evaluateVastuPlan } from './vastuEngine.ts';
 import { scoreBigFiveReflection } from './psychologyEngine.ts';
 import { planGoalIntent } from './personalizationEngine.ts';
 import { ALL_REPORT_SECTIONS, DEFAULT_MODULES, DEFAULT_PRESETS } from '../server/defaultConfig.ts';
+import { normalizeLanguageTag } from '../i18n/languageRegistry.ts';
+import { getLocalizedDomainTitle, getLocalizedSectionTitle } from './reportLocalization.ts';
 import type {
   BirthProfileInput,
   CombinedAnalysisResponse,
@@ -65,7 +67,7 @@ export function buildDeterministicCombinedAnalysis(
   const presets = input.presetsConfig || DEFAULT_PRESETS;
   const level: ExplanationLevel = input.explanationLevel || input.profile.explanationLevel || 'standard';
   const analyticalMode = input.analyticalMode ?? input.profile.analyticalMode ?? false;
-  const language: SupportedLanguage = input.language || input.profile.preferredLanguage || 'English';
+  const language: SupportedLanguage = normalizeLanguageTag(input.language || input.profile.preferredLanguage || 'en');
   const presetId: ReportPresetId = input.presetId || 'essential';
   const question =
     input.question?.trim() ||
@@ -128,7 +130,7 @@ export function buildDeterministicCombinedAnalysis(
     const curDasha = astro.dashas.find((d) => d.isCurrent) ?? astro.dashas[0];
     perDomainInsights.push({
       domain: 'astrology',
-      title: language === 'Hindi' ? 'वैदिक ज्योतिष (पराशरी)' : 'Sidereal Vedic Astrology (Parashari)',
+      title: getLocalizedDomainTitle('astrology', language),
       observation: adaptTextByLevel(level, {
         simple: `Your chart places your rising sign in ${astro.ascendant.signName} and Moon in ${astro.moonSign}, currently moving through a ${curDasha.planet} phase (${curDasha.startDate} to ${curDasha.endDate}).`,
         standard: `Lagna in ${astro.ascendant.signName} (${astro.ascendant.degreeFormatted}), Moon in ${astro.moonSign} (${astro.janmaNakshatra}), current ${curDasha.planet} Mahadasha.`,
@@ -145,7 +147,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('pythagorean chaldean lo shu', 'numerology');
     perDomainInsights.push({
       domain: 'numerology',
-      title: `Numerology (${num.rulePack})`,
+      title: `${getLocalizedDomainTitle('numerology', language)} (${num.rulePack})`,
       observation: adaptTextByLevel(level, {
         simple: `Your birth date adds up to Life Path ${num.coreNumbers.lifePath.value} (${num.coreNumbers.lifePath.archetype}), and your Personal Year is ${num.coreNumbers.personalYear.value}.`,
         standard: `Life Path ${num.coreNumbers.lifePath.value}, Expression ${num.coreNumbers.expression.value}, Personal Year ${num.coreNumbers.personalYear.value}.`,
@@ -162,7 +164,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('vastu ishanya pancha tattva non-structural', 'vastu');
     perDomainInsights.push({
       domain: 'vastu',
-      title: 'Vastu Shastra & Environmental Alignment',
+      title: getLocalizedDomainTitle('vastu', language),
       observation: `${vastu.entranceDirection} entrance (${vastu.bearingDegrees}°) scoring ${vastu.overallHarmonyScore}% alignment across ${vastu.propertyType} zones.`,
       traditional: `Mayamata prioritizes unobstructed Northeast (Ishanya) daylight and a calm central Brahmasthan without structural demolition.`,
       evidence: `Natural morning daylight and low visual desk clutter measurably improve focus and circadian steadiness.`,
@@ -174,7 +176,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('panchang muhurat tithi nakshatra abhijit', 'panchang');
     perDomainInsights.push({
       domain: 'panchang',
-      title: 'Panchang & Electional Timing',
+      title: getLocalizedDomainTitle('panchang', language),
       observation: `${panchang.city} (${panchang.date}): Sunrise ${panchang.sunrise}, ${panchang.tithi.paksha} ${panchang.tithi.name}, ${panchang.nakshatra.name} Nakshatra, Abhijit ${panchang.auspiciousWindows[1]?.start}–${panchang.auspiciousWindows[1]?.end}.`,
       traditional: `Muhurta Chintamani evaluates Tithi, Vara, and Nakshatra rhythm alongside Choghadiya slots for intentional milestones.`,
       evidence: `Solar/lunar ephemeris timings are exact calculations; scheduling around quiet morning blocks improves follow-through regardless of auspicious labels.`,
@@ -186,7 +188,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('lal kitab pakka ghar upaya', 'lalkitab');
     perDomainInsights.push({
       domain: 'lalkitab',
-      title: 'Lal Kitab Karmic Frame',
+      title: getLocalizedDomainTitle('lalkitab', language),
       observation: `Evaluated on fixed Kalapurusha Aries houses rather than rotating Ascendant sign.`,
       traditional: `Emphasizes Pakka Ghar harmony and humble, zero-cost ethical Upaya (service, truthfulness, restraint).`,
       evidence: `Prosocial generosity and daily restraint routines align with positive psychology well-being metrics.`,
@@ -198,7 +200,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('samudrika palmistry mounts evidence', 'samudrika');
     perDomainInsights.push({
       domain: systems.includes('palmistry') ? 'palmistry' : 'samudrika',
-      title: 'Samudrika & Hastarekha Motif Lens',
+      title: getLocalizedDomainTitle(systems.includes('palmistry') ? 'palmistry' : 'samudrika', language),
       observation: 'Traditional hand/facial proportions examined strictly under explicit user opt-in.',
       traditional: 'Brihat Samhita catalogs proportions as reflective cultural motifs.',
       evidence: 'Empirical genetics and psychology confirm palm creases and facial structure do NOT determine personality, intelligence, morality, or lifespan.',
@@ -211,7 +213,7 @@ export function buildDeterministicCombinedAnalysis(
     const topTrait = [...psych.scores].sort((a, b) => b.score - a.score)[0];
     perDomainInsights.push({
       domain: 'psychology',
-      title: 'Behavioral Psychology (IPIP & Habit Loop)',
+      title: getLocalizedDomainTitle('psychology', language),
       observation: `Highest reflective trait: ${topTrait.trait} (${topTrait.score}/100, ${topTrait.band}).`,
       traditional: `Complements traditional Sankalpa (deliberate vow) with daily Niyama consistency.`,
       evidence: `${psych.limitationsNotice} Recommended cue: ${psych.habitPlan.implementationIntention}`,
@@ -223,7 +225,7 @@ export function buildDeterministicCombinedAnalysis(
     const cids = pullQuery('gita action discernment agency', 'scriptures');
     perDomainInsights.push({
       domain: 'scriptures',
-      title: 'Vedic & Philosophical Grounding',
+      title: getLocalizedDomainTitle('scriptures', language),
       observation: 'Anchored on Bhagavad Gita 2.47 (process over outcome anxiety) and 18.63 (autonomous discernment).',
       traditional: 'Frames traditional inquiry as contemplation supporting human agency rather than fatalism.',
       evidence: 'Matches Self-Determination Theory autonomy and process-oriented self-regulation.',
@@ -531,13 +533,25 @@ export function buildDeterministicCombinedAnalysis(
 
   const orderedSections = requestedSectionIds
     .filter((id) => Boolean(sectionLibrary[id]))
-    .map((id) => sectionLibrary[id]());
+    .map((id) => {
+      const built = sectionLibrary[id]();
+      return {
+        ...built,
+        title: getLocalizedSectionTitle(id, language),
+      };
+    });
 
   // Guarantee valid non-empty section list
   const finalSections =
     orderedSections.length > 0
       ? orderedSections
-      : ALL_REPORT_SECTIONS.slice(0, 5).map((s) => sectionLibrary[s.id]());
+      : ALL_REPORT_SECTIONS.slice(0, 5).map((s) => {
+          const built = sectionLibrary[s.id]();
+          return {
+            ...built,
+            title: getLocalizedSectionTitle(s.id, language),
+          };
+        });
 
   // Layer 6 Verification Checks
   const validationChecks = [

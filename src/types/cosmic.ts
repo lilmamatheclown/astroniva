@@ -47,7 +47,107 @@ export type ScreenId =
 
 export type ProfileType = 'personal' | 'professional' | 'business' | 'family' | 'project';
 export type ExplanationLevel = 'simple' | 'standard' | 'advanced' | 'expert';
-export type SupportedLanguage = 'English' | 'Hindi' | 'Bilingual';
+export type LanguageCode = string;
+export type SupportedLanguage = LanguageCode;
+export type TextDirection = 'ltr' | 'rtl';
+export type LanguageRolloutStatus = 'development' | 'beta' | 'fully_supported' | 'unavailable';
+export type TranslationStatus =
+  | 'missing'
+  | 'machine_draft'
+  | 'human_review_required'
+  | 'approved'
+  | 'published'
+  | 'needs_revision';
+export type DateFormatPreference = 'DMY' | 'MDY' | 'YMD' | 'locale';
+export type TimeFormatPreference = '12h' | '24h';
+export type MeasurementSystemPreference = 'metric' | 'imperial';
+export type CalendarPreference = 'gregorian' | 'hindu_panchang' | 'islamic_hijri' | 'hebrew' | 'iso';
+
+export interface UserLanguagePreferences {
+  interfaceLanguage: LanguageCode;
+  responseLanguage: LanguageCode;
+  reportLanguage: LanguageCode;
+  inputLanguage: LanguageCode;
+  readingLevel: ExplanationLevel;
+  region: string;
+  locale: string;
+  timeZone: string;
+  calendarPreference: CalendarPreference;
+  numberSystem: 'latn' | 'arab' | 'deva' | 'beng' | 'tamldec';
+  preferredDateFormat: DateFormatPreference;
+  preferredTimeFormat: TimeFormatPreference;
+  preferredMeasurementSystem: MeasurementSystemPreference;
+  firstDayOfWeek: 0 | 1 | 6;
+}
+
+export interface LanguageDefinition {
+  code: LanguageCode;
+  nativeName: string;
+  englishName: string;
+  script: string;
+  direction: TextDirection;
+  region: string;
+  defaultLocale: string;
+  defaultDateFormat: DateFormatPreference;
+  defaultTimeFormat: TimeFormatPreference;
+  defaultCurrency: string;
+  defaultMeasurementSystem: MeasurementSystemPreference;
+  defaultFirstDayOfWeek: 0 | 1 | 6;
+  defaultNumberSystem: UserLanguagePreferences['numberSystem'];
+  fontStack: string;
+  speechLocale: string;
+  enabled: boolean;
+  rolloutStatus: LanguageRolloutStatus;
+  aiSupported: boolean;
+  ocrSupported: boolean;
+  allowedPlans: PlanTierId[];
+  isDefault?: boolean;
+  fallbackCode: LanguageCode;
+  commonlySelected?: boolean;
+  aiInstructions?: string;
+}
+
+export interface TranslationEntryRecord {
+  id: string;
+  languageCode: LanguageCode;
+  namespace: string;
+  keyPath: string;
+  sourceText: string;
+  translatedText: string;
+  status: TranslationStatus;
+  version: number;
+  updatedAt: string;
+  updatedBy: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  notes?: string;
+}
+
+export interface TranslationQualityStats {
+  languageCode: LanguageCode;
+  totalKeys: number;
+  translatedKeys: number;
+  missingKeys: number;
+  approvedKeys: number;
+  publishedKeys: number;
+  needsReviewKeys: number;
+  completionPercent: number;
+  duplicateKeys: number;
+  placeholderMismatches: number;
+  outdatedEntries: number;
+}
+
+export interface TranslationVersionSnapshot {
+  versionId: string;
+  languageCode: LanguageCode;
+  revision: number;
+  createdAt: string;
+  createdBy: string;
+  summary: string;
+}
+
+export type ExperienceMode = 'easy' | 'advanced';
+export type TextSizeScale = 'normal' | 'large' | 'xlarge';
 export type InputCertainty = 'verified' | 'user_assumption' | 'estimated' | 'missing';
 
 export interface TimelineEvent {
@@ -320,7 +420,10 @@ export interface KnowledgeBook {
   tradition: string;
   domain: DomainId;
   collectionId?: string;
-  language: 'Sanskrit' | 'English' | 'Hindi' | 'Urdu-Hindi' | 'Bilingual';
+  language: string;
+  script?: string;
+  ocrLanguage?: string;
+  translationAvailableLanguages?: LanguageCode[];
   rightsScope: RightsScope;
   status: BookStatus;
   sha256: string;
@@ -343,11 +446,16 @@ export interface KnowledgePassage {
   tradition: string;
   chapter: string;
   verseOrSection: string;
+  originalLanguage?: string;
+  script?: string;
+  ocrEngineLanguage?: string;
+  pageNumber?: string;
   sanskritDevanagari?: string;
   iastTransliteration?: string;
   englishText: string;
   traditionalCommentary: string;
   evidenceContext: string;
+  localizedSummaries?: Record<string, string>;
   keywords: string[];
   rightsScope: RightsScope;
   ocrConfidence: number;
@@ -430,9 +538,14 @@ export interface CombinedAnalysisResponse {
 export interface ChatCitation {
   citationId: string;
   bookTitle: string;
+  author?: string;
+  originalLanguage?: string;
+  pageNumber?: string;
   chapter: string;
   verseOrSection: string;
   snippet: string;
+  translatedSnippet?: string;
+  isTranslated?: boolean;
 }
 
 export interface ChatMessage {
@@ -440,6 +553,15 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  responseLanguage?: LanguageCode;
+  languageVerification?: {
+    requestedLanguage: LanguageCode;
+    detectedLanguage: LanguageCode;
+    verified: boolean;
+    retried?: boolean;
+    fallbackUsed?: boolean;
+    notice?: string;
+  };
   insufficientEvidence?: boolean;
   citations?: ChatCitation[];
   threeLensBreakdown?: ThreeLensContent;
@@ -545,6 +667,16 @@ export interface ReportVersionSnapshot {
   payload?: ModularReportPayload;
 }
 
+export interface SavedReportTranslation {
+  languageCode: LanguageCode;
+  translatedAt: string;
+  translatedBy: string;
+  isTranslation: true;
+  title: string;
+  summary: string;
+  sections?: ModularReportSection[];
+}
+
 export interface SavedReport {
   id: string;
   ownerUserId?: string;
@@ -552,12 +684,14 @@ export interface SavedReport {
   title: string;
   type: 'Combined Analysis' | 'Astrology Kundali' | 'Numerology' | 'Vastu Audit' | 'Compatibility' | 'Research Note';
   createdAt: string;
+  originalLanguage?: LanguageCode;
   summary: string;
   systems: DomainId[];
   citationIds: string[];
   methodologyVersion?: string;
   promptVersionId?: string;
   payload?: unknown;
+  translations?: Record<string, SavedReportTranslation>;
   versions?: ReportVersionSnapshot[];
 }
 
@@ -605,17 +739,37 @@ export type PermissionKey =
   | 'admin.dashboard'
   | 'users.read'
   | 'users.write'
+  | 'users.create'
+  | 'users.update'
+  | 'users.suspend'
+  | 'users.roles.manage'
+  | 'config.read'
+  | 'config.update'
+  | 'config.rollback'
   | 'modules.write'
+  | 'modules.manage'
   | 'prompts.write'
+  | 'ai.prompts.read'
+  | 'ai.prompts.manage'
+  | 'ai.models.manage'
+  | 'knowledge.read'
   | 'knowledge.write'
+  | 'knowledge.manage'
   | 'methodology.write'
+  | 'methodologies.manage'
   | 'plans.write'
+  | 'subscriptions.manage'
   | 'cms.write'
   | 'flags.write'
   | 'roles.write'
+  | 'telemetry.read'
   | 'audit.read'
+  | 'audit.export'
   | 'ai.test'
-  | 'support.write';
+  | 'support.write'
+  | 'languages.read'
+  | 'languages.manage'
+  | 'translations.manage';
 
 export interface UserAccount {
   id: string;
@@ -625,6 +779,7 @@ export interface UserAccount {
   planId: PlanTierId;
   status: 'active' | 'suspended';
   preferredLanguage: SupportedLanguage;
+  languagePreferences?: UserLanguagePreferences;
   explanationLevel: ExplanationLevel;
   analyticalMode: boolean;
   monthlyReportsUsed: number;
@@ -632,6 +787,17 @@ export interface UserAccount {
   creditsRemaining: number;
   createdAt: string;
   lastActiveAt: string;
+}
+
+export interface UserSessionSummary {
+  id: string;
+  userId: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt?: string | null;
+  userAgent?: string | null;
+  ipAddress?: string | null;
+  current?: boolean;
 }
 
 export type PlanTierId = 'seeker' | 'scholar' | 'institution';
@@ -747,6 +913,7 @@ export interface CmsContentConfig {
 
 export interface FeatureFlagsConfig {
   maintenanceMode: boolean;
+  allowPublicRegistration?: boolean;
   enableAiSynthesis: boolean;
   enableAnalyticalMode: boolean;
   enableMultiProfileTypes: boolean;
@@ -756,10 +923,50 @@ export interface FeatureFlagsConfig {
   maxPromptChars: number;
 }
 
+export interface NavigationConfig {
+  showGovernanceGroup: boolean;
+  defaultLandingScreen: ScreenId;
+  mobileTabIds: ScreenId[];
+}
+
+export interface AiProviderConfig {
+  defaultProvider: 'google-genai';
+  defaultModel: string;
+  fallbackModel: string;
+  defaultTemperature: number;
+  defaultMaxOutputTokens: number;
+}
+
+export interface GeneralAppSettings {
+  appName: string;
+  supportEmail: string;
+  defaultTimezone: string;
+  sessionTtlHours: number;
+}
+
+export type ConfigDomainKey =
+  | 'navigation'
+  | 'modules'
+  | 'reportPresets'
+  | 'flags'
+  | 'plans'
+  | 'coupons'
+  | 'prompts'
+  | 'ai'
+  | 'methodology'
+  | 'cms'
+  | 'general'
+  | 'rolePermissions'
+  | 'languages';
+
 export interface PlatformConfig {
   configVersion: number;
   updatedAt: string;
   updatedBy: string;
+  navigation?: NavigationConfig;
+  ai?: AiProviderConfig;
+  general?: GeneralAppSettings;
+  languages?: LanguageDefinition[];
   modules: DynamicModuleConfig[];
   reportPresets: ReportPresetConfig[];
   prompts: PromptVersionEntry[];
@@ -772,27 +979,48 @@ export interface PlatformConfig {
 }
 
 export interface ConfigVersionSnapshot {
+  versionId?: string;
   version: number;
+  domain?: ConfigDomainKey | 'all';
   savedAt: string;
   savedBy: string;
   summary: string;
+  validationOk?: boolean;
   config: PlatformConfig;
+}
+
+export interface ModelPricingVersion {
+  id: string;
+  version: string;
+  provider: string;
+  model: string;
+  inputPer1mUsd: number;
+  outputPer1mUsd: number;
+  active: boolean;
+  effectiveFrom: string;
+  updatedBy: string;
 }
 
 export interface TelemetryRecord {
   id: string;
   timestamp: string;
-  userId: string;
-  operation: 'chat_qa' | 'combined_synthesis' | 'eval_run' | 'ingestion';
+  userId: string | null;
+  operation: 'chat_qa' | 'combined_synthesis' | 'eval_run' | 'ingestion' | 'api_request';
   module: string;
+  provider: string;
   model: string;
   promptVersionId: string;
-  inputTokens: number;
-  outputTokens: number;
-  estimatedCostUsd: number;
+  correlationId: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  tokenUsageAvailable: boolean;
+  pricingVersion: string | null;
+  estimatedCostUsd: number | null;
   latencyMs: number;
   status: 'success' | 'failed';
-  errorMessage?: string;
+  errorCategory?: string | null;
+  errorMessage?: string | null;
 }
 
 export interface KnowledgeCollection {
@@ -825,4 +1053,5 @@ export interface SupportTicket {
   adminReply?: string;
   createdAt: string;
 }
+
 

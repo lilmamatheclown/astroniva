@@ -353,6 +353,53 @@ const MIGRATIONS: MigrationDefinition[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: '003_multilingual_i18n',
+    up: (db) => {
+      db.exec(`
+        ALTER TABLE users ADD COLUMN language_preferences_json TEXT;
+
+        CREATE TABLE IF NOT EXISTS user_language_preferences (
+          user_id TEXT PRIMARY KEY,
+          prefs_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS translations (
+          id TEXT PRIMARY KEY,
+          language_code TEXT NOT NULL,
+          namespace TEXT NOT NULL,
+          key_path TEXT NOT NULL,
+          source_text TEXT NOT NULL,
+          translated_text TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'missing',
+          version INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL,
+          updated_by TEXT NOT NULL,
+          approved_at TEXT,
+          approved_by TEXT,
+          notes TEXT,
+          UNIQUE(language_code, namespace, key_path)
+        );
+
+        CREATE TABLE IF NOT EXISTS translation_versions (
+          version_id TEXT PRIMARY KEY,
+          language_code TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          created_by TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_translations_lang_ns ON translations(language_code, namespace);
+        CREATE INDEX IF NOT EXISTS idx_translations_status ON translations(language_code, status);
+        CREATE INDEX IF NOT EXISTS idx_translation_versions_lang_rev ON translation_versions(language_code, revision DESC);
+      `);
+    },
+  },
 ];
 
 export function openSqliteConnection(dbPath: string): DatabaseSync {

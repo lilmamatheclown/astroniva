@@ -27,10 +27,22 @@ import type {
   SavedReport,
   SupportTicket,
   TelemetryRecord,
+  TranslationEntryRecord,
+  TranslationQualityStats,
+  TranslationStatus,
+  TranslationVersionSnapshot,
   UserAccount,
+  UserLanguagePreferences,
   UserSessionSummary,
 } from '../../types/cosmic.ts';
 import { hashPassword } from '../auth.ts';
+import {
+  ENGLISH_SOURCE_BUNDLE,
+  STATIC_TRANSLATION_PACKS,
+  findMissingPlaceholders,
+} from '../i18nSeed.ts';
+import { createDefaultLanguagePreferences } from '../../i18n/languagePreferences.ts';
+import { normalizeLanguageTag } from '../../i18n/languageRegistry.ts';
 
 export interface StoredUserRecord extends UserAccount {
   passwordHash?: string;
@@ -81,12 +93,26 @@ export const CONFIG_DOMAINS: ConfigDomainKey[] = [
   'cms',
   'general',
   'rolePermissions',
+  'languages',
 ];
 
 export class UserRepository {
   constructor(private db: DatabaseSync) {}
 
   private rowToRecord(row: Record<string, unknown>): StoredUserRecord {
+    const rawLang = String(row.preferred_language || 'English');
+    let parsedLangPrefs: UserLanguagePreferences | undefined;
+    if (typeof row.language_preferences_json === 'string' && row.language_preferences_json.trim()) {
+      try {
+        parsedLangPrefs = JSON.parse(row.language_preferences_json) as UserLanguagePreferences;
+      } catch {
+        parsedLangPrefs = undefined;
+      }
+    }
+    if (!parsedLangPrefs) {
+      parsedLangPrefs = createDefaultLanguagePreferences(normalizeLanguageTag(rawLang));
+    }
+
     return {
       id: String(row.id),
       email: String(row.email),
@@ -95,7 +121,8 @@ export class UserRepository {
       role: String(row.primary_role) as AdminRole,
       planId: String(row.plan_id) as PlanTierId,
       status: String(row.status) as 'active' | 'suspended',
-      preferredLanguage: String(row.preferred_language) as UserAccount['preferredLanguage'],
+      preferredLanguage: rawLang as UserAccount['preferredLanguage'],
+      languagePreferences: parsedLangPrefs,
       explanationLevel: String(row.explanation_level) as UserAccount['explanationLevel'],
       analyticalMode: Boolean(row.analytical_mode),
       monthlyReportsUsed: Number(row.monthly_reports_used),
@@ -276,6 +303,26 @@ export class UserRepository {
       new Date().toISOString(),
       id
     );
+  }
+
+  updateLanguagePreferences(id: string, prefs: UserLanguagePreferences): StoredUserRecord | undefined {
+    const cur = this.findRecordById(id);
+    if (!cur) return undefined;
+    const now = new Date().toISOString();
+    const json = JSON.stringify(prefs);
+    withTransaction(this.db, () => {
+      this.db
+        .prepare('UPDATE users SET language_preferences_json = ?, preferred_language = ?, last_active_at = ? WHERE id = ?')
+        .run(json, prefs.interfaceLanguage, now, id);
+      this.db
+        .prepare(
+          `INSERT INTO user_language_preferences (user_id, prefs_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET prefs_json = excluded.prefs_json, updated_at = excluded.updated_at`
+        )
+        .run(id, json, now);
+    });
+    return this.findRecordById(id);
   }
 
   claimInitialAdmin(input: { email: string; name: string; password: string }): StoredUserRecord {
@@ -1354,5 +1401,429 @@ export class KnowledgeRepository {
 
   incrementJobAttempt(id: string) {
     this.db.prepare('UPDATE ingestion_records SET attempts = attempts + 1 WHERE id = ?').run(id);
+  }
+}
+
+export class TranslationRepository {
+  constructor(private db: DatabaseSync) {}
+
+  private rowToEntry(r: Record<string, unknown>): TranslationEntryRecord {
+    return {
+      id: String(r.id),
+      languageCode: String(r.language_code),
+      namespace: String(r.namespace),
+      keyPath: String(r.key_path),
+      sourceText: String(r.source_text),
+      translatedText: String(r.translated_text || ''),
+      status: String(r.status) as TranslationStatus,
+      version: Number(r.version || 1),
+      updatedAt: String(r.updated_at),
+      updatedBy: String(r.updated_by),
+      approvedAt: r.approved_at ? String(r.approved_at) : undefined,
+      approvedBy: r.approved_by ? String(r.approved_by) : undefined,
+      notes: r.notes ? String(r.notes) : undefined,
+    };
+  }
+
+  seedBaselineIfEmpty() {
+    const countRow = this.db.prepare('SELECT COUNT(*) as c FROM translations').get() as { c: number };
+    if (countRow.c > 0) return;
+
+    const now = '2026-12-07T00:00:00Z';
+    withTransaction(this.db, () => {
+      const stmt = this.db.prepare(
+        `INSERT INTO translations (
+          id, language_code, namespace, key_path, source_text, translated_text,
+          status, version, updated_at, updated_by, approved_at, approved_by, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'system', ?, ?, NULL)`
+      );
+
+      for (const [langCode, pack] of Object.entries(STATIC_TRANSLATION_PACKS)) {
+        const snapshot: Record<string, Record<string, string>> = {};
+        for (const [ns, entries] of Object.entries(ENGLISH_SOURCE_BUNDLE)) {
+          snapshot[ns] = {};
+          for (const [keyPath, sourceText] of Object.entries(entries)) {
+            const translated = pack?.[ns]?.[keyPath] || '';
+            const hasValue = translated.trim().length > 0;
+            const status: TranslationStatus = !hasValue
+              ? 'missing'
+              : langCode === 'ur'
+                ? 'human_review_required'
+                : 'published';
+            stmt.run(
+              `tr-${langCode}-${ns}-${keyPath}`,
+              langCode,
+              ns,
+              keyPath,
+              sourceText,
+              translated,
+              status,
+              now,
+              status === 'published' ? now : null,
+              status === 'published' ? 'system' : null
+            );
+            if (hasValue) snapshot[ns][keyPath] = translated;
+          }
+        }
+        this.insertVersionSnapshot(langCode, 'system', `Initial ${langCode} baseline pack`, snapshot);
+      }
+    });
+  }
+
+  ensureLanguageScaffold(languageCode: string, actor = 'system'): number {
+    const existingCount = (
+      this.db.prepare('SELECT COUNT(*) as c FROM translations WHERE language_code = ?').get(languageCode) as { c: number }
+    ).c;
+    if (existingCount > 0) return 0;
+
+    const now = new Date().toISOString();
+    let inserted = 0;
+    const pack = STATIC_TRANSLATION_PACKS[languageCode] || STATIC_TRANSLATION_PACKS[languageCode.split('-')[0]];
+    withTransaction(this.db, () => {
+      const stmt = this.db.prepare(
+        `INSERT OR IGNORE INTO translations (
+          id, language_code, namespace, key_path, source_text, translated_text,
+          status, version, updated_at, updated_by, approved_at, approved_by, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL)`
+      );
+      for (const [ns, entries] of Object.entries(ENGLISH_SOURCE_BUNDLE)) {
+        for (const [keyPath, sourceText] of Object.entries(entries)) {
+          const translated = pack?.[ns]?.[keyPath] || '';
+          const status: TranslationStatus = translated.trim() ? 'human_review_required' : 'missing';
+          stmt.run(
+            `tr-${languageCode}-${ns}-${keyPath}`,
+            languageCode,
+            ns,
+            keyPath,
+            sourceText,
+            translated,
+            status,
+            now,
+            actor,
+            null,
+            null
+          );
+          inserted += 1;
+        }
+      }
+    });
+    return inserted;
+  }
+
+  private insertVersionSnapshot(
+    languageCode: string,
+    actor: string,
+    summary: string,
+    bundleOverride?: Record<string, Record<string, string>>
+  ): TranslationVersionSnapshot {
+    const maxRow = this.db
+      .prepare('SELECT MAX(revision) as m FROM translation_versions WHERE language_code = ?')
+      .get(languageCode) as { m: number | null };
+    const nextRev = Number(maxRow?.m || 0) + 1;
+    const versionId = `trv-${languageCode}-${nextRev}-${crypto.randomUUID().slice(0, 6)}`;
+    const now = new Date().toISOString();
+    const bundle = bundleOverride || this.exportJsonBundle(languageCode).bundle;
+    this.db
+      .prepare(
+        `INSERT INTO translation_versions (version_id, language_code, revision, created_at, created_by, summary, snapshot_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(versionId, languageCode, nextRev, now, actor, summary, JSON.stringify(bundle));
+    return {
+      versionId,
+      languageCode,
+      revision: nextRev,
+      createdAt: now,
+      createdBy: actor,
+      summary,
+    };
+  }
+
+  listTranslations(filters?: {
+    languageCode?: string;
+    namespace?: string;
+    status?: TranslationStatus | 'all';
+    search?: string;
+    missingOnly?: boolean;
+    limit?: number;
+  }): TranslationEntryRecord[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filters?.languageCode) {
+      clauses.push('language_code = ?');
+      params.push(filters.languageCode);
+    }
+    if (filters?.namespace && filters.namespace !== 'all') {
+      clauses.push('namespace = ?');
+      params.push(filters.namespace);
+    }
+    if (filters?.missingOnly) {
+      clauses.push("status IN ('missing', 'machine_draft', 'human_review_required', 'needs_revision')");
+    } else if (filters?.status && filters.status !== 'all') {
+      clauses.push('status = ?');
+      params.push(filters.status);
+    }
+    if (filters?.search?.trim()) {
+      const q = `%${filters.search.trim().toLowerCase()}%`;
+      clauses.push('(lower(key_path) LIKE ? OR lower(namespace) LIKE ? OR lower(source_text) LIKE ? OR lower(translated_text) LIKE ?)');
+      params.push(q, q, q, q);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(2000, Math.max(1, filters?.limit ?? 400));
+    const rows = this.db
+      .prepare(`SELECT * FROM translations ${where} ORDER BY namespace ASC, key_path ASC LIMIT ?`)
+      .all(...params, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToEntry(r));
+  }
+
+  getPublishedBundle(languageCode: string): Record<string, Record<string, string>> {
+    const rows = this.db
+      .prepare(
+        `SELECT namespace, key_path, translated_text FROM translations
+         WHERE language_code = ? AND status IN ('approved', 'published') AND length(trim(translated_text)) > 0`
+      )
+      .all(languageCode) as Array<{ namespace: string; key_path: string; translated_text: string }>;
+    const bundle: Record<string, Record<string, string>> = {};
+    for (const r of rows) {
+      if (!bundle[r.namespace]) bundle[r.namespace] = {};
+      bundle[r.namespace][r.key_path] = r.translated_text;
+    }
+    return bundle;
+  }
+
+  getQualityStats(languageCode?: string): TranslationQualityStats[] {
+    const langRows = languageCode
+      ? [{ language_code: languageCode }]
+      : (this.db.prepare('SELECT DISTINCT language_code FROM translations ORDER BY language_code ASC').all() as Array<{
+          language_code: string;
+        }>);
+
+    return langRows.map((lr) => {
+      const entries = this.listTranslations({ languageCode: lr.language_code, limit: 2000 });
+      const totalKeys = entries.length;
+      const translatedKeys = entries.filter((e) => e.translatedText.trim().length > 0 && e.status !== 'missing').length;
+      const missingKeys = entries.filter((e) => e.status === 'missing' || !e.translatedText.trim()).length;
+      const approvedKeys = entries.filter((e) => e.status === 'approved').length;
+      const publishedKeys = entries.filter((e) => e.status === 'published').length;
+      const needsReviewKeys = entries.filter((e) =>
+        e.status === 'machine_draft' || e.status === 'human_review_required' || e.status === 'needs_revision'
+      ).length;
+      const placeholderMismatches = entries.filter(
+        (e) => findMissingPlaceholders(e.sourceText, e.translatedText).length > 0
+      ).length;
+      const dupSeen = new Set<string>();
+      let duplicateKeys = 0;
+      for (const e of entries) {
+        const key = `${e.namespace}.${e.keyPath}`;
+        if (dupSeen.has(key)) duplicateKeys += 1;
+        else dupSeen.add(key);
+      }
+      const outdatedEntries = entries.filter((e) => e.status === 'needs_revision' || e.status === 'missing').length;
+      const completionPercent = totalKeys > 0 ? Math.round(((approvedKeys + publishedKeys) / totalKeys) * 100) : 0;
+
+      return {
+        languageCode: lr.language_code,
+        totalKeys,
+        translatedKeys,
+        missingKeys,
+        approvedKeys,
+        publishedKeys,
+        needsReviewKeys,
+        completionPercent,
+        duplicateKeys,
+        placeholderMismatches,
+        outdatedEntries,
+      };
+    });
+  }
+
+  updateTranslationEntry(
+    id: string,
+    patch: { translatedText?: string; status?: TranslationStatus; notes?: string },
+    actor: string
+  ): { entry?: TranslationEntryRecord; warnings: string[]; error?: string } {
+    const row = this.db.prepare('SELECT * FROM translations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return { warnings: [], error: 'Translation entry not found.' };
+
+    const cur = this.rowToEntry(row);
+    const nextText = patch.translatedText !== undefined ? patch.translatedText : cur.translatedText;
+    const nextStatus = patch.status || (nextText.trim() ? cur.status : 'missing');
+
+    if ((nextStatus === 'approved' || nextStatus === 'published') && !nextText.trim()) {
+      return { warnings: [], error: 'Cannot approve or publish an empty translation.' };
+    }
+
+    const missingVars = findMissingPlaceholders(cur.sourceText, nextText);
+    const warnings: string[] = [];
+    if (missingVars.length > 0) {
+      warnings.push(`Missing English placeholder variable(s): ${missingVars.join(', ')}`);
+      if (nextStatus === 'approved' || nextStatus === 'published') {
+        return { warnings, error: `Cannot approve or publish with missing placeholders: ${missingVars.join(', ')}` };
+      }
+    }
+
+    const now = new Date().toISOString();
+    const isApproval = nextStatus === 'approved' || nextStatus === 'published';
+    const nextVersion = cur.version + 1;
+
+    withTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE translations SET
+            translated_text = ?, status = ?, version = ?, updated_at = ?, updated_by = ?,
+            approved_at = ?, approved_by = ?, notes = ?
+          WHERE id = ?`
+        )
+        .run(
+          nextText,
+          nextStatus,
+          nextVersion,
+          now,
+          actor,
+          isApproval ? now : cur.approvedAt || null,
+          isApproval ? actor : cur.approvedBy || null,
+          patch.notes !== undefined ? patch.notes : cur.notes || null,
+          id
+        );
+
+      if (nextStatus === 'published') {
+        this.insertVersionSnapshot(
+          cur.languageCode,
+          actor,
+          `Published ${cur.namespace}.${cur.keyPath} (v${nextVersion})`
+        );
+      }
+    });
+
+    const updated = this.db.prepare('SELECT * FROM translations WHERE id = ?').get(id) as Record<string, unknown>;
+    return { entry: this.rowToEntry(updated), warnings };
+  }
+
+  importJsonBundle(
+    languageCode: string,
+    bundle: Record<string, Record<string, string>>,
+    actor: string,
+    targetStatus: TranslationStatus = 'approved'
+  ): { updatedCount: number; warnings: string[]; version: TranslationVersionSnapshot } {
+    this.ensureLanguageScaffold(languageCode, actor);
+    const warnings: string[] = [];
+    const seen = new Set<string>();
+    let updatedCount = 0;
+    const now = new Date().toISOString();
+
+    withTransaction(this.db, () => {
+      const updateStmt = this.db.prepare(
+        `UPDATE translations SET
+          translated_text = ?, status = ?, version = version + 1, updated_at = ?, updated_by = ?,
+          approved_at = ?, approved_by = ?
+        WHERE language_code = ? AND namespace = ? AND key_path = ?`
+      );
+      for (const [ns, entries] of Object.entries(bundle || {})) {
+        if (!entries || typeof entries !== 'object') continue;
+        const sourceNs = (ENGLISH_SOURCE_BUNDLE as Record<string, Record<string, string>>)[ns];
+        if (!sourceNs) {
+          warnings.push(`Unknown namespace skipped: ${ns}`);
+          continue;
+        }
+        for (const [keyPath, rawValue] of Object.entries(entries)) {
+          const fullKey = `${ns}.${keyPath}`;
+          if (seen.has(fullKey)) {
+            warnings.push(`Duplicate key skipped: ${fullKey}`);
+            continue;
+          }
+          seen.add(fullKey);
+          const sourceText = sourceNs[keyPath];
+          if (!sourceText) {
+            warnings.push(`Unknown key skipped: ${fullKey}`);
+            continue;
+          }
+          const val = String(rawValue ?? '');
+          const missingVars = findMissingPlaceholders(sourceText, val);
+          let effectiveStatus = targetStatus;
+          if (missingVars.length > 0) {
+            warnings.push(`${fullKey} flagged needs_revision (missing placeholders: ${missingVars.join(', ')})`);
+            effectiveStatus = 'needs_revision';
+          } else if (!val.trim()) {
+            effectiveStatus = 'missing';
+          }
+          const isApproval = effectiveStatus === 'approved' || effectiveStatus === 'published';
+          const res = updateStmt.run(
+            val,
+            effectiveStatus,
+            now,
+            actor,
+            isApproval ? now : null,
+            isApproval ? actor : null,
+            languageCode,
+            ns,
+            keyPath
+          );
+          if (Number(res.changes) > 0) updatedCount += 1;
+        }
+      }
+    });
+
+    const version = this.insertVersionSnapshot(
+      languageCode,
+      actor,
+      `Imported ${updatedCount} translation entries (${targetStatus})`
+    );
+    return { updatedCount, warnings, version };
+  }
+
+  exportJsonBundle(languageCode: string): {
+    languageCode: string;
+    exportedAt: string;
+    entriesCount: number;
+    bundle: Record<string, Record<string, string>>;
+  } {
+    const rows = this.db
+      .prepare('SELECT namespace, key_path, translated_text FROM translations WHERE language_code = ? ORDER BY namespace ASC, key_path ASC')
+      .all(languageCode) as Array<{ namespace: string; key_path: string; translated_text: string }>;
+    const bundle: Record<string, Record<string, string>> = {};
+    for (const r of rows) {
+      if (!bundle[r.namespace]) bundle[r.namespace] = {};
+      bundle[r.namespace][r.key_path] = r.translated_text;
+    }
+    return {
+      languageCode,
+      exportedAt: new Date().toISOString(),
+      entriesCount: rows.length,
+      bundle,
+    };
+  }
+
+  listVersions(languageCode: string, limit = 20): TranslationVersionSnapshot[] {
+    const rows = this.db
+      .prepare(
+        'SELECT version_id, language_code, revision, created_at, created_by, summary FROM translation_versions WHERE language_code = ? ORDER BY revision DESC LIMIT ?'
+      )
+      .all(languageCode, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      versionId: String(r.version_id),
+      languageCode: String(r.language_code),
+      revision: Number(r.revision),
+      createdAt: String(r.created_at),
+      createdBy: String(r.created_by),
+      summary: String(r.summary),
+    }));
+  }
+
+  rollbackToVersion(
+    languageCode: string,
+    versionId: string,
+    actor: string
+  ): { ok: boolean; updatedCount: number; version?: TranslationVersionSnapshot } {
+    const row = this.db
+      .prepare('SELECT revision, snapshot_json FROM translation_versions WHERE version_id = ? AND language_code = ?')
+      .get(versionId, languageCode) as { revision: number; snapshot_json: string } | undefined;
+    if (!row) return { ok: false, updatedCount: 0 };
+    const snapshot = JSON.parse(row.snapshot_json) as Record<string, Record<string, string>>;
+    const res = this.importJsonBundle(languageCode, snapshot, actor, 'published');
+    return {
+      ok: true,
+      updatedCount: res.updatedCount,
+      version: this.insertVersionSnapshot(languageCode, actor, `Rolled back ${languageCode} to v${row.revision}`, snapshot),
+    };
   }
 }

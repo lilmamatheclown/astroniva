@@ -2,10 +2,13 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Cormorant Garamond", Georgia, Cambria, serif;
-  --font-sans: "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Cormorant Garamond", "Noto Serif Devanagari", Georgia, Cambria, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil", "Noto Sans Arabic", "Noto Sans Telugu", "Noto Sans JP", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, monospace;
-  --font-devanagari: "Noto Serif Devanagari", "Cormorant Garamond", serif;
+  --font-devanagari: "Noto Sans Devanagari", "Noto Serif Devanagari", "Cormorant Garamond", serif;
+  --font-arabic: "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+  --font-bengali: "Noto Sans Bengali", "Noto Sans Devanagari", sans-serif;
+  --font-tamil: "Noto Sans Tamil", sans-serif;
 
   --color-ivory: #F8F6F0;
   --color-parchment: #EEE8DC;
@@ -18,19 +21,60 @@
   --color-analytical-teal: #0F766E;
   --color-ink: #252633;
   --color-ink-muted: #5A5C6E;
+
+  /* Semantic polarity tokens */
+  --color-positive: #059669;
+  --color-positive-dark: #34D399;
+  --color-negative: #DC2626;
+  --color-negative-dark: #FB7185;
+  --color-caution: #D97706;
+  --color-caution-dark: #FBBF24;
 }
 
 @layer base {
   html {
-    font-family: var(--font-sans);
+    font-family: var(--font-active-script, var(--font-sans));
     background-color: #F8F6F0;
     color: #252633;
+    font-size: 100%;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  html[data-script="Devanagari"],
+  html[data-script="Bengali"],
+  html[data-script="Tamil"],
+  html[data-script="Telugu"],
+  html[data-script="Arabic"] {
+    line-height: 1.68;
+  }
+
+  html[dir="rtl"] .font-display {
+    letter-spacing: 0;
+  }
+
+  html.text-scale-large {
+    font-size: 112.5%;
+  }
+
+  html.text-scale-xlarge {
+    font-size: 125%;
   }
 
   html.dark {
-    background-color: #12152A;
+    background-color: #101428;
     color: #F2EFE9;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   body {
@@ -38,23 +82,138 @@
     min-height: 100vh;
     overflow-x: hidden;
   }
+
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid #6957A5;
+    outline-offset: 2px;
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark input:focus-visible,
+  .dark textarea:focus-visible,
+  .dark select:focus-visible {
+    outline-color: #C5A46D;
+  }
 }
 
 .font-display {
-  font-family: var(--font-display);
+  font-family: var(--font-active-display, var(--font-display));
+  letter-spacing: -0.015em;
 }
 
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .font-devanagari {
   font-family: var(--font-devanagari);
+  line-height: 1.75;
+}
+
+.bidi-isolate {
+  unicode-bidi: isolate;
+}
+
+.ltr-preserve {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.rtl-flip-icon {
+  transition: transform 150ms ease;
+}
+
+[dir="rtl"] .rtl-flip-icon {
+  transform: scaleX(-1);
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Smooth compact dropdown entrance */
+@keyframes cosmicDropdownIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-cosmic-dropdown {
+  animation: cosmicDropdownIn 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Fallback polished styling for any native range input */
+input[type="range"].cosmic-range-native {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].cosmic-range-native::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+}
+
+input[type="range"].cosmic-range-native::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 2.5px solid #6957A5;
+  box-shadow: 0 2px 8px rgba(23, 27, 53, 0.28);
+  margin-top: -6px;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.dark input[type="range"].cosmic-range-native::-webkit-slider-thumb {
+  background: #171B35;
+  border: 2.5px solid #C5A46D;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+input[type="range"].cosmic-range-native:hover::-webkit-slider-thumb,
+input[type="range"].cosmic-range-native:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px rgba(105, 87, 165, 0.22);
+}
+
+.dark input[type="range"].cosmic-range-native:hover::-webkit-slider-thumb,
+.dark input[type="range"].cosmic-range-native:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(197, 164, 109, 0.26);
+}
+
+input[type="range"].cosmic-range-native::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 2.5px solid #6957A5;
+  box-shadow: 0 2px 8px rgba(23, 27, 53, 0.28);
+}
+
+.dark input[type="range"].cosmic-range-native::-moz-range-thumb {
+  background: #171B35;
+  border: 2.5px solid #C5A46D;
 }
 
 /* Subtle architectural scrollbar */

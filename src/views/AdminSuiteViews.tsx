@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
+  Cpu,
+  Database,
   Download,
+  Eye,
+  Filter,
   History,
+  Layers,
   Plus,
   RotateCcw,
   Save,
@@ -9,17 +15,23 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  XCircle,
 } from 'lucide-react';
+import { CosmicSelect } from '../components/CosmicSelect';
+import { CosmicSlider } from '../components/CosmicSlider';
+import { PolarityBadge } from '../components/SemanticIndicators';
 import { ALL_PERMISSIONS, ALL_REPORT_SECTIONS } from '../server/defaultConfig';
 import type {
   AdminRole,
   AyanamsaSystem,
   CmsContentConfig,
+  ConfigDomainKey,
   CouponConfig,
   DynamicModuleConfig,
   ExplanationLevel,
   FeatureFlagsConfig,
   MethodologyConfig,
+  ModelPricingVersion,
   NumerologyRulePack,
   PermissionKey,
   PlanTierId,
@@ -46,14 +58,33 @@ const ADMIN_ROLES: AdminRole[] = [
   'member',
 ];
 
+const CONFIG_DOMAIN_LIST: ConfigDomainKey[] = [
+  'navigation',
+  'modules',
+  'reportPresets',
+  'flags',
+  'plans',
+  'coupons',
+  'prompts',
+  'ai',
+  'methodology',
+  'cms',
+  'general',
+  'rolePermissions',
+];
+
 export interface AdminOverviewPayload {
   kpis: {
     totalUsers: number;
     activeUsers: number;
-    estimatedMrrUsd: number;
+    billingIntegrated: boolean;
+    estimatedMrrUsd: number | null;
     totalReportsGenerated: number;
     totalTokens: number;
     totalCostUsd: number;
+    avgLatencyMs?: number;
+    tokensAvailableCount?: number;
+    totalAiRequests?: number;
     failedAiCalls: number;
     failedJobs: number;
     booksIndexed: number;
@@ -62,7 +93,29 @@ export interface AdminOverviewPayload {
   };
   planDistribution: Record<string, number>;
   recentTelemetry: TelemetryRecord[];
-  configHistory: { version: number; savedAt: string; savedBy: string; summary: string }[];
+  configHistory: {
+    versionId?: string;
+    version: number;
+    domain?: string;
+    savedAt: string;
+    savedBy: string;
+    summary: string;
+    validationOk?: boolean;
+  }[];
+}
+
+export interface AdminTelemetryPayload {
+  events: TelemetryRecord[];
+  summary: {
+    totalRequests: number;
+    successfulRequests: number;
+    failedRequests: number;
+    totalTokens: number;
+    tokensAvailableCount: number;
+    estimatedCostUsd: number;
+    avgLatencyMs: number;
+  };
+  pricing: ModelPricingVersion[];
 }
 
 function downloadFile(filename: string, content: string, mime: string) {
@@ -77,23 +130,82 @@ function downloadFile(filename: string, content: string, mime: string) {
 
 export function AdminOverviewTelemetryTab({
   overview,
+  telemetryData,
+  fullConfig,
   canRollback,
+  canManagePricing = false,
+  canBackupDb = false,
+  canManageConfig = false,
   onRollback,
+  onFilterTelemetry,
+  onCreatePricing,
+  onBackupDb,
+  onPreviewConfigDomain,
+  onApplyConfigDomain,
 }: {
   overview: AdminOverviewPayload | null;
+  telemetryData?: AdminTelemetryPayload | null;
+  fullConfig?: PlatformConfig;
   canRollback: boolean;
+  canManagePricing?: boolean;
+  canBackupDb?: boolean;
+  canManageConfig?: boolean;
   onRollback: (version: number) => Promise<void>;
+  onFilterTelemetry?: (filters: { model: string; operation: string; status: string }) => Promise<void>;
+  onCreatePricing?: (payload: {
+    version: string;
+    provider: string;
+    model: string;
+    inputPer1mUsd: number;
+    outputPer1mUsd: number;
+  }) => Promise<void>;
+  onBackupDb?: () => Promise<void>;
+  onPreviewConfigDomain?: (
+    domain: ConfigDomainKey,
+    value: unknown
+  ) => Promise<{ valid: boolean; changed?: boolean; nextVersion?: number; error?: string }>;
+  onApplyConfigDomain?: (
+    domain: ConfigDomainKey,
+    value: unknown,
+    expectedVersion: number,
+    summary: string
+  ) => Promise<void>;
 }) {
+  const [filterModel, setFilterModel] = useState('');
+  const [filterOperation, setFilterOperation] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [pricingVersion, setPricingVersion] = useState('2026-12-v2');
+  const [pricingModel, setPricingModel] = useState('gemini-2.5-flash');
+  const [pricingIn, setPricingIn] = useState(0.15);
+  const [pricingOut, setPricingOut] = useState(0.6);
+
+  const [selectedDomain, setSelectedDomain] = useState<ConfigDomainKey>('general');
+  const [domainDraftJson, setDomainDraftJson] = useState('');
+  const [domainSummary, setDomainSummary] = useState('Validated config update');
+  const [domainPreviewNote, setDomainPreviewNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (fullConfig) {
+      const val = (fullConfig as unknown as Record<string, unknown>)[selectedDomain];
+      setDomainDraftJson(JSON.stringify(val ?? {}, null, 2));
+      setDomainPreviewNote(null);
+    }
+  }, [selectedDomain, fullConfig]);
+
   if (!overview) {
     return <p className="text-xs text-[#5A5C6E]">Loading live telemetry and overview KPIs...</p>;
   }
 
+  const activeEvents = telemetryData?.events ?? overview.recentTelemetry;
+  const pricingRows = telemetryData?.pricing ?? [];
+
   const exportCsv = () => {
-    const header = 'timestamp,operation,module,model,inputTokens,outputTokens,costUsd,latencyMs,status\n';
-    const rows = overview.recentTelemetry
+    const header =
+      'timestamp,correlationId,operation,module,provider,model,inputTokens,outputTokens,tokenUsageAvailable,costUsd,pricingVersion,latencyMs,status,errorCategory\n';
+    const rows = activeEvents
       .map(
         (t) =>
-          `${t.timestamp},${t.operation},${t.module},${t.model},${t.inputTokens},${t.outputTokens},${t.estimatedCostUsd},${t.latencyMs},${t.status}`
+          `${t.timestamp},${t.correlationId || ''},${t.operation},${t.module},${t.provider || 'google-genai'},${t.model},${t.inputTokens ?? 'unavailable'},${t.outputTokens ?? 'unavailable'},${t.tokenUsageAvailable},${t.estimatedCostUsd ?? 'unavailable'},${t.pricingVersion || ''},${t.latencyMs},${t.status},${t.errorCategory || ''}`
       )
       .join('\n');
     downloadFile('cosmic_telemetry.csv', header + rows, 'text/csv');
@@ -104,12 +216,18 @@ export function AdminOverviewTelemetryTab({
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
           { label: 'Total Users', val: `${overview.kpis.totalUsers} (${overview.kpis.activeUsers} active)` },
-          { label: 'Estimated MRR', val: `$${overview.kpis.estimatedMrrUsd}` },
+          {
+            label: 'Billing Status',
+            val:
+              overview.kpis.billingIntegrated && overview.kpis.estimatedMrrUsd !== null
+                ? `$${overview.kpis.estimatedMrrUsd}`
+                : 'Not Integrated',
+          },
           { label: 'Reports Generated', val: String(overview.kpis.totalReportsGenerated) },
           { label: 'AI Tokens / Cost', val: `${overview.kpis.totalTokens.toLocaleString()} · $${overview.kpis.totalCostUsd.toFixed(4)}` },
           { label: 'Indexed Volumes', val: `${overview.kpis.booksIndexed} (${overview.kpis.pendingOcrBooks} pending)` },
-          { label: 'Failed AI Calls', val: String(overview.kpis.failedAiCalls) },
-          { label: 'Failed Ingestion Jobs', val: String(overview.kpis.failedJobs) },
+          { label: 'Failed AI Calls', val: `${overview.kpis.failedAiCalls} / ${overview.kpis.totalAiRequests ?? activeEvents.length}` },
+          { label: 'Avg AI Latency', val: `${overview.kpis.avgLatencyMs ?? 0} ms` },
           { label: 'Live Config Version', val: `v${overview.kpis.configVersion}` },
         ].map((k) => (
           <div
@@ -127,11 +245,16 @@ export function AdminOverviewTelemetryTab({
       </div>
 
       {/* Telemetry Ledger */}
-      <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-3 overflow-x-auto">
+      <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-4 overflow-x-auto">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white">
-            AI Telemetry & Operations Ledger
-          </h3>
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white">
+              AI Telemetry & Operations Ledger
+            </h3>
+            <p className="text-[11px] text-[#5A5C6E] dark:text-[#B8B5C8]">
+              Captures only real provider usageMetadata. Missing provider token counts render as Unavailable without estimation.
+            </p>
+          </div>
           <div className="flex gap-2">
             <button
               type="button"
@@ -143,7 +266,13 @@ export function AdminOverviewTelemetryTab({
             </button>
             <button
               type="button"
-              onClick={() => downloadFile('cosmic_overview.json', JSON.stringify(overview, null, 2), 'application/json')}
+              onClick={() =>
+                downloadFile(
+                  'cosmic_overview.json',
+                  JSON.stringify({ overview, telemetry: telemetryData }, null, 2),
+                  'application/json'
+                )
+              }
               className="h-8 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
@@ -151,56 +280,332 @@ export function AdminOverviewTelemetryTab({
             </button>
           </div>
         </div>
-        {overview.recentTelemetry.length === 0 ? (
-          <p className="text-xs text-[#5A5C6E]">No AI telemetry recorded yet. Run Ask Library or Gemini Synthesis to populate usage.</p>
+
+        {onFilterTelemetry && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onFilterTelemetry({
+                model: filterModel.trim(),
+                operation: filterOperation.trim(),
+                status: filterStatus,
+              });
+            }}
+            className="flex flex-wrap items-center gap-2 text-xs"
+          >
+            <input
+              type="text"
+              value={filterModel}
+              onChange={(e) => setFilterModel(e.target.value)}
+              placeholder="Filter model (e.g. gemini)"
+              className="h-8 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <input
+              type="text"
+              value={filterOperation}
+              onChange={(e) => setFilterOperation(e.target.value)}
+              placeholder="Operation (e.g. chat_qa)"
+              className="h-8 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <div className="w-40">
+              <CosmicSelect
+                ariaLabel="Filter Telemetry Status"
+                size="sm"
+                value={filterStatus}
+                leadingIcon={<Filter className="w-3 h-3" />}
+                onChange={(val) => setFilterStatus(val)}
+                options={[
+                  { value: '', label: 'All Statuses', tone: 'neutral' },
+                  { value: 'success', label: 'Success', tone: 'positive' },
+                  { value: 'failed', label: 'Failed', tone: 'negative' },
+                ]}
+              />
+            </div>
+            <button type="submit" className="h-8 px-3 rounded-lg bg-[#6957A5] text-white font-semibold cursor-pointer">
+              Filter
+            </button>
+            {(filterModel || filterOperation || filterStatus) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterModel('');
+                  setFilterOperation('');
+                  setFilterStatus('');
+                  onFilterTelemetry({ model: '', operation: '', status: '' });
+                }}
+                className="h-8 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] font-semibold cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </form>
+        )}
+
+        {activeEvents.length === 0 ? (
+          <p className="text-xs text-[#5A5C6E]">
+            No AI telemetry recorded yet. Run Ask Library or Gemini Synthesis to capture real usageMetadata and latency.
+          </p>
         ) : (
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-[#DDD6C7] dark:border-[#2C345E] text-[#5A5C6E]">
                 <th className="py-2 pr-3">Operation</th>
-                <th className="py-2 pr-3">Model</th>
+                <th className="py-2 pr-3">Provider / Model</th>
                 <th className="py-2 pr-3">Tokens</th>
                 <th className="py-2 pr-3">Cost USD</th>
                 <th className="py-2 pr-3">Latency</th>
-                <th className="py-2">Status</th>
+                <th className="py-2">Status & Trace</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#EEE8DC] dark:divide-[#262E54]">
-              {overview.recentTelemetry.map((t) => (
-                <tr key={t.id} className="h-9">
-                  <td className="py-2 pr-3 font-semibold">{t.operation} ({t.module})</td>
-                  <td className="py-2 pr-3 font-mono">{t.model}</td>
-                  <td className="py-2 pr-3 font-mono-tabular">{t.inputTokens + t.outputTokens}</td>
-                  <td className="py-2 pr-3 font-mono-tabular">${t.estimatedCostUsd.toFixed(4)}</td>
-                  <td className="py-2 pr-3 font-mono-tabular">{t.latencyMs}ms</td>
-                  <td className={`py-2 font-bold ${t.status === 'success' ? 'text-[#0F766E]' : 'text-rose-500'}`}>
-                    {t.status}
-                  </td>
-                </tr>
-              ))}
+              {activeEvents.map((t) => {
+                const tokensKnown = t.tokenUsageAvailable && t.totalTokens !== null;
+                return (
+                  <tr key={t.id} className="h-10">
+                    <td className="py-2 pr-3 font-semibold">{t.operation} ({t.module})</td>
+                    <td className="py-2 pr-3 font-mono">{t.provider || 'google-genai'} / {t.model}</td>
+                    <td className="py-2 pr-3 font-mono-tabular">
+                      {tokensKnown ? (
+                        <span>
+                          {t.totalTokens!.toLocaleString()} ({t.inputTokens ?? 0}/{t.outputTokens ?? 0})
+                        </span>
+                      ) : (
+                        <PolarityBadge compact tone="caution" label="Unavailable" />
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 font-mono-tabular">
+                      {t.estimatedCostUsd !== null ? (
+                        <span>
+                          ${t.estimatedCostUsd.toFixed(6)}{' '}
+                          {t.pricingVersion && <span className="text-[10px] text-[#5A5C6E]">({t.pricingVersion})</span>}
+                        </span>
+                      ) : (
+                        <span className="text-[#5A5C6E]">Unavailable</span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 font-mono-tabular">{t.latencyMs}ms</td>
+                    <td className="py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <PolarityBadge
+                          compact
+                          tone={t.status === 'success' ? 'positive' : 'negative'}
+                          label={t.status === 'success' ? 'Success' : 'Failed'}
+                        />
+                        {t.errorCategory && (
+                          <span className="font-mono text-[10px] text-rose-600 dark:text-rose-300">[{t.errorCategory}]</span>
+                        )}
+                      </div>
+                      {t.correlationId && (
+                        <div className="font-mono text-[10px] text-[#5A5C6E] mt-0.5">{t.correlationId.slice(0, 12)}</div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
 
-      {/* Config Version History & Rollback */}
-      <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-3">
-        <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white flex items-center gap-2">
-          <History className="w-5 h-5 text-[#6957A5]" />
-          <span>Configuration Snapshots & Rollback</span>
+      {/* Model Pricing Versions */}
+      <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-3 text-xs">
+        <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white">
+          Versioned Model Pricing Table ({pricingRows.length})
         </h3>
+        {pricingRows.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {pricingRows.map((p) => (
+              <div
+                key={p.id}
+                className="rounded-xl border border-[#EEE8DC] dark:border-[#262E54] p-3 flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="font-mono font-bold text-[#171B35] dark:text-white">
+                    {p.provider} · {p.model} ({p.version})
+                  </div>
+                  <div className="text-[#5A5C6E] dark:text-[#B8B5C8]">
+                    In: ${p.inputPer1mUsd}/1M · Out: ${p.outputPer1mUsd}/1M
+                  </div>
+                </div>
+                <PolarityBadge
+                  compact
+                  tone={p.active ? 'positive' : 'neutral'}
+                  label={p.active ? 'Active' : 'Archived'}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+        {canManagePricing && onCreatePricing && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onCreatePricing({
+                version: pricingVersion,
+                provider: 'google-genai',
+                model: pricingModel,
+                inputPer1mUsd: pricingIn,
+                outputPer1mUsd: pricingOut,
+              });
+            }}
+            className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-2 border-t border-[#EEE8DC] dark:border-[#262E54]"
+          >
+            <input
+              required
+              type="text"
+              value={pricingVersion}
+              onChange={(e) => setPricingVersion(e.target.value)}
+              placeholder="Version"
+              className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <input
+              required
+              type="text"
+              value={pricingModel}
+              onChange={(e) => setPricingModel(e.target.value)}
+              placeholder="Model"
+              className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <input
+              required
+              type="number"
+              step="0.01"
+              min={0}
+              value={pricingIn}
+              onChange={(e) => setPricingIn(Number(e.target.value))}
+              placeholder="In $/1M"
+              className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <input
+              required
+              type="number"
+              step="0.01"
+              min={0}
+              value={pricingOut}
+              onChange={(e) => setPricingOut(Number(e.target.value))}
+              placeholder="Out $/1M"
+              className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <button type="submit" className="h-9 px-3 rounded-lg bg-[#171B35] dark:bg-[#6957A5] text-white font-bold cursor-pointer">
+              Activate Rate
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Config Domain Inspector & Dry-Run Preview */}
+      {canManageConfig && fullConfig && onPreviewConfigDomain && onApplyConfigDomain && (
+        <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white flex items-center gap-2">
+              <Eye className="w-5 h-5 text-[#6957A5]" />
+              <span>Centralized Configuration Domain Preview & Optimistic Update (v{fullConfig.configVersion})</span>
+            </h3>
+            <div className="w-52 shrink-0">
+              <CosmicSelect
+                ariaLabel="Config Domain"
+                size="sm"
+                value={selectedDomain}
+                leadingIcon={<Layers className="w-3 h-3" />}
+                onChange={(val) => setSelectedDomain(val as ConfigDomainKey)}
+                options={CONFIG_DOMAIN_LIST.map((d) => ({
+                  value: d,
+                  label: d,
+                }))}
+              />
+            </div>
+          </div>
+          <textarea
+            rows={7}
+            value={domainDraftJson}
+            onChange={(e) => setDomainDraftJson(e.target.value)}
+            className="w-full p-3 rounded-xl border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34] font-mono text-[11px]"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={domainSummary}
+              onChange={(e) => setDomainSummary(e.target.value)}
+              placeholder="Revision summary..."
+              className="flex-1 min-w-[200px] h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const parsedVal = JSON.parse(domainDraftJson);
+                  const res = await onPreviewConfigDomain(selectedDomain, parsedVal);
+                  setDomainPreviewNote(
+                    res.valid
+                      ? `Preview valid -> target v${res.nextVersion} (changed: ${res.changed})`
+                      : `Validation failed: ${res.error}`
+                  );
+                } catch {
+                  setDomainPreviewNote('Invalid JSON syntax in draft editor.');
+                }
+              }}
+              className="h-9 px-3.5 rounded-lg border border-[#6957A5] text-[#6957A5] dark:text-[#C5A46D] font-semibold cursor-pointer"
+            >
+              Dry-Run Preview
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const parsedVal = JSON.parse(domainDraftJson);
+                  await onApplyConfigDomain(selectedDomain, parsedVal, fullConfig.configVersion, domainSummary);
+                  setDomainPreviewNote(null);
+                } catch {
+                  setDomainPreviewNote('Invalid JSON syntax in draft editor.');
+                }
+              }}
+              className="h-9 px-4 rounded-lg bg-[#0F766E] text-white font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Commit Revision</span>
+            </button>
+          </div>
+          {domainPreviewNote && (
+            <div className="rounded-lg bg-[#EEE8DC] dark:bg-[#222A4A] p-2.5 font-semibold">{domainPreviewNote}</div>
+          )}
+        </div>
+      )}
+
+      {/* Config Version History & Rollback + SQLite Backup */}
+      <div className="rounded-2xl border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-xl font-bold text-[#171B35] dark:text-white flex items-center gap-2">
+            <History className="w-5 h-5 text-[#6957A5]" />
+            <span>Configuration Snapshots & Rollback</span>
+          </h3>
+          {canBackupDb && onBackupDb && (
+            <button
+              type="button"
+              onClick={onBackupDb}
+              className="h-9 px-3.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span>Verify SQLite Integrity & Create Backup</span>
+            </button>
+          )}
+        </div>
         {overview.configHistory.length === 0 ? (
           <p className="text-xs text-[#5A5C6E]">Snapshots appear here automatically whenever modules, CMS, plans, or flags are updated.</p>
         ) : (
           <div className="space-y-2 text-xs">
             {overview.configHistory.map((h) => (
               <div
-                key={`${h.version}-${h.savedAt}`}
+                key={`${h.versionId || h.version}-${h.savedAt}`}
                 className="rounded-xl border border-[#EEE8DC] dark:border-[#262E54] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
               >
                 <div>
-                  <span className="font-mono font-bold text-[#6957A5] dark:text-[#C5A46D]">v{h.version}</span> ·{' '}
-                  <span className="font-semibold text-[#171B35] dark:text-white">{h.summary}</span>
+                  <span className="font-mono font-bold text-[#6957A5] dark:text-[#C5A46D]">v{h.version}</span>
+                  {h.domain && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#EEE8DC] dark:bg-[#222A4A] font-mono text-[10px]">
+                      {h.domain}
+                    </span>
+                  )}{' '}
+                  · <span className="font-semibold text-[#171B35] dark:text-white">{h.summary}</span>
                   <div className="text-[#5A5C6E] dark:text-[#B8B5C8]">
                     By {h.savedBy} · {h.savedAt.slice(0, 16).replace('T', ' ')}
                   </div>
@@ -320,28 +725,31 @@ export function AdminUsersRolesTab({
               placeholder="Initial password (8+ chars)"
               className="h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
             />
-            <select
+            <CosmicSelect
+              ariaLabel="Account Role"
               value={newRole}
-              onChange={(e) => setNewRole(e.target.value as AdminRole)}
-              className="h-10 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-            >
-              {ADMIN_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            <div className="flex gap-2">
-              <select
-                value={newPlan}
-                onChange={(e) => setNewPlan(e.target.value as PlanTierId)}
-                className="flex-1 h-10 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              >
-                <option value="seeker">Seeker</option>
-                <option value="scholar">Scholar</option>
-                <option value="institution">Institution</option>
-              </select>
-              <button type="submit" className="h-10 px-4 rounded-lg bg-[#171B35] dark:bg-[#6957A5] text-white font-bold cursor-pointer">
+              leadingIcon={<Shield className="w-3.5 h-3.5" />}
+              onChange={(val) => setNewRole(val as AdminRole)}
+              options={ADMIN_ROLES.map((r) => ({
+                value: r,
+                label: r,
+                tone: r === 'super_admin' || r === 'admin' ? 'cosmic' : r === 'member' ? 'neutral' : 'analytical',
+              }))}
+            />
+            <div className="flex gap-2 items-center">
+              <div className="flex-1 min-w-[120px]">
+                <CosmicSelect
+                  ariaLabel="Subscription Plan"
+                  value={newPlan}
+                  onChange={(val) => setNewPlan(val as PlanTierId)}
+                  options={[
+                    { value: 'seeker', label: 'Seeker', tone: 'neutral' },
+                    { value: 'scholar', label: 'Scholar', tone: 'cosmic' },
+                    { value: 'institution', label: 'Institution', tone: 'positive' },
+                  ]}
+                />
+              </div>
+              <button type="submit" className="h-10 px-4 rounded-lg bg-[#171B35] dark:bg-[#6957A5] text-white font-bold cursor-pointer shrink-0">
                 Create
               </button>
             </div>
@@ -380,31 +788,33 @@ export function AdminUsersRolesTab({
                   <div className="font-bold text-[#171B35] dark:text-white">{u.name}</div>
                   <div className="text-[#5A5C6E]">{u.email}</div>
                 </td>
-                <td className="py-2 pr-3">
-                  <select
+                <td className="py-2 pr-3 min-w-[165px]">
+                  <CosmicSelect
+                    ariaLabel={`Role for ${u.email}`}
+                    size="sm"
                     disabled={!canWriteUsers}
                     value={u.role}
-                    onChange={(e) => onUpdateUser(u.id, { role: e.target.value as AdminRole })}
-                    className="h-8 px-2 rounded border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                  >
-                    {ADMIN_ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => onUpdateUser(u.id, { role: val as AdminRole })}
+                    options={ADMIN_ROLES.map((r) => ({
+                      value: r,
+                      label: r,
+                      tone: r === 'super_admin' || r === 'admin' ? 'cosmic' : r === 'member' ? 'neutral' : 'analytical',
+                    }))}
+                  />
                 </td>
-                <td className="py-2 pr-3">
-                  <select
+                <td className="py-2 pr-3 min-w-[140px]">
+                  <CosmicSelect
+                    ariaLabel={`Plan for ${u.email}`}
+                    size="sm"
                     disabled={!canWriteUsers}
                     value={u.planId}
-                    onChange={(e) => onUpdateUser(u.id, { planId: e.target.value as PlanTierId })}
-                    className="h-8 px-2 rounded border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                  >
-                    <option value="seeker">Seeker</option>
-                    <option value="scholar">Scholar</option>
-                    <option value="institution">Institution</option>
-                  </select>
+                    onChange={(val) => onUpdateUser(u.id, { planId: val as PlanTierId })}
+                    options={[
+                      { value: 'seeker', label: 'Seeker', tone: 'neutral' },
+                      { value: 'scholar', label: 'Scholar', tone: 'cosmic' },
+                      { value: 'institution', label: 'Institution', tone: 'positive' },
+                    ]}
+                  />
                 </td>
                 <td className="py-2 pr-3 font-mono-tabular">
                   {u.monthlyReportsUsed} reports · {u.monthlyAiTokensUsed} tok
@@ -414,11 +824,14 @@ export function AdminUsersRolesTab({
                     type="button"
                     disabled={!canWriteUsers}
                     onClick={() => onUpdateUser(u.id, { status: u.status === 'active' ? 'suspended' : 'active' })}
-                    className={`h-7 px-2.5 rounded font-bold cursor-pointer ${
-                      u.status === 'active' ? 'bg-[#0F766E]/15 text-[#0F766E]' : 'bg-rose-500/15 text-rose-600'
+                    className={`h-7 px-2.5 rounded-md border font-bold inline-flex items-center gap-1 cursor-pointer ${
+                      u.status === 'active'
+                        ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-rose-500/12 border-rose-500/35 text-rose-700 dark:text-rose-300'
                     }`}
                   >
-                    {u.status}
+                    {u.status === 'active' ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                    <span>{u.status === 'active' ? 'Active' : 'Suspended'}</span>
                   </button>
                 </td>
               </tr>
@@ -435,17 +848,19 @@ export function AdminUsersRolesTab({
               <Shield className="w-5 h-5 text-[#6957A5]" />
               <span>RBAC Role Permissions Matrix</span>
             </h3>
-            <select
-              value={editingRole}
-              onChange={(e) => setEditingRole(e.target.value as AdminRole)}
-              className="h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34] font-bold"
-            >
-              {ADMIN_ROLES.filter((r) => r !== 'super_admin').map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+            <div className="w-52">
+              <CosmicSelect
+                ariaLabel="Editing Role Permissions"
+                size="sm"
+                value={editingRole}
+                leadingIcon={<Shield className="w-3 h-3" />}
+                onChange={(val) => setEditingRole(val as AdminRole)}
+                options={ADMIN_ROLES.filter((r) => r !== 'super_admin').map((r) => ({
+                  value: r,
+                  label: r,
+                }))}
+              />
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             {ALL_PERMISSIONS.map((perm) => {
@@ -545,19 +960,23 @@ export function AdminModulesPresetsTab({
                 }}
                 className="sm:col-span-4 h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
               />
-              <select
-                value={mod.minTier}
-                onChange={(e) => {
-                  const copy = [...draftMods];
-                  copy[idx] = { ...copy[idx], minTier: e.target.value as PlanTierId };
-                  setDraftMods(copy);
-                }}
-                className="sm:col-span-2 h-9 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              >
-                <option value="seeker">seeker</option>
-                <option value="scholar">scholar</option>
-                <option value="institution">institution</option>
-              </select>
+              <div className="sm:col-span-2">
+                <CosmicSelect
+                  ariaLabel={`Minimum Tier for ${mod.title}`}
+                  size="sm"
+                  value={mod.minTier}
+                  onChange={(val) => {
+                    const copy = [...draftMods];
+                    copy[idx] = { ...copy[idx], minTier: val as PlanTierId };
+                    setDraftMods(copy);
+                  }}
+                  options={[
+                    { value: 'seeker', label: 'Seeker', tone: 'neutral' },
+                    { value: 'scholar', label: 'Scholar', tone: 'cosmic' },
+                    { value: 'institution', label: 'Institution', tone: 'positive' },
+                  ]}
+                />
+              </div>
               <input
                 type="number"
                 value={mod.sortOrder}
@@ -592,7 +1011,7 @@ export function AdminModulesPresetsTab({
         <div className="space-y-3">
           {draftPresets.map((pr, pIdx) => (
             <div key={pr.id} className="rounded-xl border border-[#EEE8DC] dark:border-[#262E54] p-4 space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
                 <input
                   type="text"
                   value={pr.name}
@@ -603,20 +1022,22 @@ export function AdminModulesPresetsTab({
                   }}
                   className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34] font-bold"
                 />
-                <select
+                <CosmicSelect
+                  ariaLabel={`Default Explanation Level for ${pr.name}`}
+                  size="sm"
                   value={pr.defaultExplanationLevel}
-                  onChange={(e) => {
+                  onChange={(val) => {
                     const copy = [...draftPresets];
-                    copy[pIdx] = { ...copy[pIdx], defaultExplanationLevel: e.target.value as ExplanationLevel };
+                    copy[pIdx] = { ...copy[pIdx], defaultExplanationLevel: val as ExplanationLevel };
                     setDraftPresets(copy);
                   }}
-                  className="h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-                >
-                  <option value="simple">simple</option>
-                  <option value="standard">standard</option>
-                  <option value="advanced">advanced</option>
-                  <option value="expert">expert</option>
-                </select>
+                  options={[
+                    { value: 'simple', label: 'Simple', tone: 'positive' },
+                    { value: 'standard', label: 'Standard', tone: 'cosmic' },
+                    { value: 'advanced', label: 'Advanced', tone: 'analytical' },
+                    { value: 'expert', label: 'Expert', tone: 'caution' },
+                  ]}
+                />
                 <div className="flex items-center gap-2 font-mono text-[#6957A5] dark:text-[#C5A46D]">
                   {pr.sections.length} sections · max {pr.maxTokensBudget} tokens
                 </div>
@@ -705,113 +1126,107 @@ export function AdminAiPromptsTab({
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="font-semibold space-y-1">
-            <span>Target Pipeline</span>
-            <select
-              value={target}
-              onChange={(e) => {
-                const t = e.target.value as PromptVersionEntry['target'];
-                setTarget(t);
-                const found = prompts.find((p) => p.target === t && p.active);
-                if (found) {
-                  setLabel(`${found.label} v${found.version + 1}`);
-                  setModel(found.model);
-                  setFallbackModel(found.fallbackModel);
-                  setTemperature(found.temperature);
-                  setMaxOutputTokens(found.maxOutputTokens);
-                  setRetrievalThreshold(found.retrievalThreshold);
-                  setBm25Weight(found.bm25Weight);
-                  setSemanticWeight(found.semanticWeight);
-                  setSystemInstruction(found.systemInstruction);
-                  setSafetyClause(found.safetyClause);
-                }
-              }}
-              className="w-full h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-            >
-              <option value="system_grounded_qa">Ask Library QA</option>
-              <option value="combined_synthesis">Combined Studio Synthesis</option>
-              <option value="goal_classifier">Goal Classifier</option>
-            </select>
-          </label>
-          <label className="font-semibold space-y-1">
-            <span>Primary Model</span>
-            <select
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-            >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-            </select>
-          </label>
+          <CosmicSelect
+            label="Target Pipeline"
+            size="sm"
+            value={target}
+            onChange={(val) => {
+              const t = val as PromptVersionEntry['target'];
+              setTarget(t);
+              const found = prompts.find((p) => p.target === t && p.active);
+              if (found) {
+                setLabel(`${found.label} v${found.version + 1}`);
+                setModel(found.model);
+                setFallbackModel(found.fallbackModel);
+                setTemperature(found.temperature);
+                setMaxOutputTokens(found.maxOutputTokens);
+                setRetrievalThreshold(found.retrievalThreshold);
+                setBm25Weight(found.bm25Weight);
+                setSemanticWeight(found.semanticWeight);
+                setSystemInstruction(found.systemInstruction);
+                setSafetyClause(found.safetyClause);
+              }
+            }}
+            options={[
+              { value: 'system_grounded_qa', label: 'Ask Library QA', description: 'Grounded scripture & text answers', tone: 'cosmic' },
+              { value: 'combined_synthesis', label: 'Combined Studio Synthesis', description: 'Multi-system report writer', tone: 'analytical' },
+              { value: 'goal_classifier', label: 'Goal Classifier', description: 'Intent extraction & module routing', tone: 'positive' },
+            ]}
+          />
+          <CosmicSelect
+            label="Primary Model"
+            size="sm"
+            value={model}
+            leadingIcon={<Cpu className="w-3 h-3" />}
+            onChange={(val) => setModel(val)}
+            options={[
+              { value: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen', description: 'High-precision frontier reasoning', tone: 'cosmic' },
+              { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash', description: 'Fast low-latency synthesis', tone: 'positive' },
+              { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro', description: 'Deep analytical deliberation', tone: 'analytical' },
+            ]}
+          />
           <label className="font-semibold space-y-1">
             <span>Fallback Model</span>
             <input
               type="text"
               value={fallbackModel}
               onChange={(e) => setFallbackModel(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+              className="w-full h-8 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
             />
           </label>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <label className="font-semibold space-y-1">
-            <span>Temp ({temperature})</span>
-            <input
-              type="number"
-              step={0.05}
-              min={0}
-              max={1.5}
-              value={temperature}
-              onChange={(e) => setTemperature(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-            />
-          </label>
-          <label className="font-semibold space-y-1">
-            <span>Max Tokens</span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl bg-[#F8F6F0]/70 dark:bg-[#161B34] border border-[#EEE8DC] dark:border-[#262E54] p-3.5">
+          <CosmicSlider
+            label="Temperature"
+            value={temperature}
+            min={0}
+            max={1.5}
+            step={0.05}
+            onChange={setTemperature}
+            tone={temperature <= 0.35 ? 'positive' : temperature <= 0.8 ? 'cosmic' : 'caution'}
+            formatValue={(v) => `${v.toFixed(2)} · ${v <= 0.35 ? 'Deterministic' : v <= 0.8 ? 'Balanced' : 'Exploratory'}`}
+            ticks={['0.0 Strict', '0.75 Balanced', '1.5 Creative']}
+          />
+          <CosmicSlider
+            label="RAG Abstention Threshold"
+            value={retrievalThreshold}
+            min={0.05}
+            max={0.8}
+            step={0.02}
+            onChange={setRetrievalThreshold}
+            tone={retrievalThreshold >= 0.3 ? 'positive' : 'analytical'}
+            formatValue={(v) => `${v.toFixed(2)} min score`}
+            ticks={['0.05 Broad', '0.40 Standard', '0.80 Strict']}
+          />
+          <CosmicSlider
+            label="Lexical BM25 Weight"
+            value={bm25Weight}
+            min={0}
+            max={1}
+            step={0.05}
+            onChange={setBm25Weight}
+            tone="cosmic"
+            formatValue={(v) => `${(v * 100).toFixed(0)}%`}
+          />
+          <CosmicSlider
+            label="Semantic Vector Weight"
+            value={semanticWeight}
+            min={0}
+            max={1}
+            step={0.05}
+            onChange={setSemanticWeight}
+            tone="analytical"
+            formatValue={(v) => `${(v * 100).toFixed(0)}%`}
+          />
+          <label className="sm:col-span-2 font-semibold flex items-center justify-between gap-3 pt-1 border-t border-[#EEE8DC] dark:border-[#262E54]">
+            <span>Max Output Tokens Budget</span>
             <input
               type="number"
               value={maxOutputTokens}
               onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
+              className="w-32 h-8 px-2.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-white dark:bg-[#1D2240] font-mono-tabular font-bold"
             />
-          </label>
-          <label className="font-semibold space-y-1">
-            <span>RAG Threshold</span>
-            <input
-              type="number"
-              step={0.02}
-              min={0.05}
-              max={0.8}
-              value={retrievalThreshold}
-              onChange={(e) => setRetrievalThreshold(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-            />
-          </label>
-          <label className="font-semibold space-y-1">
-            <span>BM25 / Sem</span>
-            <div className="flex gap-1">
-              <input
-                type="number"
-                step={0.1}
-                min={0}
-                max={1}
-                value={bm25Weight}
-                onChange={(e) => setBm25Weight(Number(e.target.value))}
-                className="w-1/2 h-9 px-1.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              />
-              <input
-                type="number"
-                step={0.1}
-                min={0}
-                max={1}
-                value={semanticWeight}
-                onChange={(e) => setSemanticWeight(Number(e.target.value))}
-                className="w-1/2 h-9 px-1.5 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              />
-            </div>
           </label>
         </div>
 
@@ -870,7 +1285,7 @@ export function AdminAiPromptsTab({
                   {p.label} (v{p.version})
                 </span>
                 {p.active ? (
-                  <span className="px-2 py-0.5 rounded bg-[#0F766E] text-white font-bold text-[10px]">ACTIVE</span>
+                  <PolarityBadge compact tone="positive" label="ACTIVE" />
                 ) : (
                   <button
                     type="button"
@@ -945,40 +1360,37 @@ export function AdminMethodologyPlansTab({
                 className="w-full h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
               />
             </label>
-            <label className="font-semibold space-y-1">
-              <span>Default Ayanamsa</span>
-              <select
-                value={methDraft.defaultAyanamsa}
-                onChange={(e) => setMethDraft({ ...methDraft, defaultAyanamsa: e.target.value as AyanamsaSystem })}
-                className="w-full h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              >
-                <option value="lahiri">Lahiri</option>
-                <option value="kp">KP</option>
-                <option value="raman">B.V. Raman</option>
-              </select>
-            </label>
-            <label className="font-semibold space-y-1">
-              <span>House System</span>
-              <select
-                value={methDraft.houseSystem}
-                onChange={(e) => setMethDraft({ ...methDraft, houseSystem: e.target.value as MethodologyConfig['houseSystem'] })}
-                className="w-full h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              >
-                <option value="whole_sign">whole_sign</option>
-                <option value="equal_bhava">equal_bhava</option>
-              </select>
-            </label>
-            <label className="font-semibold space-y-1">
-              <span>Numerology Rule Pack</span>
-              <select
-                value={methDraft.defaultRulePack}
-                onChange={(e) => setMethDraft({ ...methDraft, defaultRulePack: e.target.value as NumerologyRulePack })}
-                className="w-full h-9 px-3 rounded-lg border border-[#DDD6C7] dark:border-[#2C345E] bg-[#F8F6F0] dark:bg-[#161B34]"
-              >
-                <option value="pythagorean-v1">pythagorean-v1</option>
-                <option value="chaldean-v1">chaldean-v1</option>
-              </select>
-            </label>
+            <CosmicSelect
+              label="Default Ayanamsa"
+              size="sm"
+              value={methDraft.defaultAyanamsa}
+              onChange={(val) => setMethDraft({ ...methDraft, defaultAyanamsa: val as AyanamsaSystem })}
+              options={[
+                { value: 'lahiri', label: 'Lahiri (Chitrapaksha)', tone: 'cosmic' },
+                { value: 'kp', label: 'KP (Krishnamurti)', tone: 'analytical' },
+                { value: 'raman', label: 'B.V. Raman', tone: 'caution' },
+              ]}
+            />
+            <CosmicSelect
+              label="House System"
+              size="sm"
+              value={methDraft.houseSystem}
+              onChange={(val) => setMethDraft({ ...methDraft, houseSystem: val as MethodologyConfig['houseSystem'] })}
+              options={[
+                { value: 'whole_sign', label: 'Whole Sign (Rashi Bhava)', tone: 'cosmic' },
+                { value: 'equal_bhava', label: 'Equal Bhava', tone: 'analytical' },
+              ]}
+            />
+            <CosmicSelect
+              label="Numerology Rule Pack"
+              size="sm"
+              value={methDraft.defaultRulePack}
+              onChange={(val) => setMethDraft({ ...methDraft, defaultRulePack: val as NumerologyRulePack })}
+              options={[
+                { value: 'pythagorean-v1', label: 'Pythagorean v1', tone: 'cosmic' },
+                { value: 'chaldean-v1', label: 'Chaldean v1', tone: 'analytical' },
+              ]}
+            />
             <label className="sm:col-span-2 font-semibold space-y-1">
               <span>Ephemeris Source Label</span>
               <input
@@ -1277,6 +1689,7 @@ export function AdminCmsFlagsSupportTab({
             {(
               [
                 ['maintenanceMode', 'Maintenance Mode (blocks member AI/reports)'],
+                ['allowPublicRegistration', 'Allow Public User Registration'],
                 ['enableAiSynthesis', 'Enable Gemini AI Synthesis'],
                 ['enableAnalyticalMode', 'Enable Analytical Perspective Toggle'],
                 ['enableMultiProfileTypes', 'Enable Business / Family / Project Profiles'],
@@ -1341,13 +1754,15 @@ export function AdminCmsFlagsSupportTab({
             <div className="space-y-3">
               {tickets.map((t) => (
                 <div key={t.id} className="rounded-xl border border-[#EEE8DC] dark:border-[#262E54] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="font-bold text-[#171B35] dark:text-white">
                       {t.subject} <span className="font-normal text-[#5A5C6E]">({t.userEmail})</span>
                     </div>
-                    <span className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${t.status === 'resolved' ? 'bg-[#0F766E]/15 text-[#0F766E]' : 'bg-amber-500/15 text-amber-700'}`}>
-                      {t.status}
-                    </span>
+                    <PolarityBadge
+                      compact
+                      tone={t.status === 'resolved' ? 'positive' : 'caution'}
+                      label={t.status === 'resolved' ? 'Resolved' : 'Open'}
+                    />
                   </div>
                   <p className="text-[#252633] dark:text-[#D9D6E6]">{t.message}</p>
                   <div className="flex flex-wrap gap-2">

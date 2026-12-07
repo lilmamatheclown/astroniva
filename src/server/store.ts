@@ -33,6 +33,7 @@ import {
   DEFAULT_CONSENT,
   KnowledgeRepository,
   SessionRepository,
+  TranslationRepository,
   UsageRepository,
   UserRepository,
   WorkspaceRepository,
@@ -154,6 +155,7 @@ export class PersistedAppStore {
   readonly usageRepo: UsageRepository;
   readonly workspaceRepo: WorkspaceRepository;
   readonly knowledgeRepo: KnowledgeRepository;
+  readonly translationsRepo: TranslationRepository;
   readonly knowledgeStore: KnowledgeStore;
   private closed = false;
 
@@ -169,6 +171,7 @@ export class PersistedAppStore {
     this.usageRepo = new UsageRepository(this.sqlite);
     this.workspaceRepo = new WorkspaceRepository(this.sqlite);
     this.knowledgeRepo = new KnowledgeRepository(this.sqlite);
+    this.translationsRepo = new TranslationRepository(this.sqlite);
 
     this.seedInitialStateIdempotently();
 
@@ -182,6 +185,7 @@ export class PersistedAppStore {
     this.usersRepo.syncRolesAndPermissions(this.configRepo.getFullConfig().rolePermissions);
     this.usageRepo.seedPricingIfEmpty();
     this.knowledgeRepo.seedCollectionsIfEmpty();
+    this.translationsRepo.seedBaselineIfEmpty();
 
     // Seed initial books & passages only when empty
     if (this.knowledgeRepo.listBooks().length === 0) {

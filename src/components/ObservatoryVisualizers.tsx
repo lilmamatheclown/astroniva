@@ -1,4 +1,6 @@
 import React from 'react';
+import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { ElementGlyph, PLANET_VISUALS } from './SemanticIndicators';
 import type {
   AstrologyCalculationResult,
   ChartStyle,
@@ -96,13 +98,17 @@ export function KundaliChartSvg({
   const planetSymbolsByHouse = (houseNum: number) =>
     chart.planets
       .filter((p) => p.house === houseNum)
-      .map((p) => (p.retrograde && !['rahu', 'ketu'].includes(p.id) ? `${p.symbol}(R)` : p.symbol))
+      .map((p) => {
+        const g = PLANET_VISUALS[p.id]?.glyph || p.symbol;
+        const retro = p.retrograde && !['rahu', 'ketu'].includes(p.id) ? '®' : '';
+        return `${g}${p.symbol}${retro}`;
+      })
       .join(' ');
 
   if (style === 'north') {
     return (
       <svg viewBox="0 0 320 320" className="w-full max-w-[340px] mx-auto select-none" role="img" aria-label="North Indian Kundali Chart">
-        <rect x="16" y="16" width="288" height="288" rx="4" className="fill-ivory dark:fill-[#1B203E] stroke-[#755A2A] dark:stroke-[#C5A46D]" strokeWidth="1.5" />
+        <rect x="16" y="16" width="288" height="288" rx="6" className="fill-ivory dark:fill-[#161B34] stroke-[#755A2A] dark:stroke-[#C5A46D]" strokeWidth="1.6" />
         {NORTH_HOUSE_BOXES.map((box) => {
           const hInfo = chart.houses[box.house - 1];
           const isSelected = selectedHouse === box.house;
@@ -113,10 +119,10 @@ export function KundaliChartSvg({
                 d={box.path}
                 className={
                   isSelected
-                    ? 'fill-[#6957A5]/18 dark:fill-[#C5A46D]/20 stroke-[#6957A5] dark:stroke-[#C5A46D]'
-                    : 'fill-transparent hover:fill-[#6957A5]/8 stroke-[#755A2A]/55 dark:stroke-[#C5A46D]/45'
+                    ? 'fill-[#6957A5]/18 dark:fill-[#C5A46D]/22 stroke-[#6957A5] dark:stroke-[#C5A46D]'
+                    : 'fill-transparent hover:fill-[#6957A5]/8 stroke-[#755A2A]/50 dark:stroke-[#C5A46D]/40'
                 }
-                strokeWidth={isSelected ? 1.8 : 1}
+                strokeWidth={isSelected ? 1.9 : 1}
               />
               <text
                 x={box.x}
@@ -130,9 +136,9 @@ export function KundaliChartSvg({
                 x={box.x}
                 y={box.y + 9}
                 textAnchor="middle"
-                className="fill-[#171B35] dark:fill-[#F2EFE9] text-[11px] font-semibold"
+                className="fill-[#171B35] dark:fill-[#F2EFE9] text-[10.5px] font-semibold"
               >
-                {planetsText || '—'}
+                {planetsText || '·'}
               </text>
             </g>
           );
@@ -144,12 +150,12 @@ export function KundaliChartSvg({
   // South Indian Fixed-Sign Chart
   return (
     <svg viewBox="0 0 320 320" className="w-full max-w-[340px] mx-auto select-none" role="img" aria-label="South Indian Kundali Chart">
-      <rect x="16" y="16" width="288" height="288" rx="4" className="fill-ivory dark:fill-[#1B203E] stroke-[#755A2A] dark:stroke-[#C5A46D]" strokeWidth="1.5" />
+      <rect x="16" y="16" width="288" height="288" rx="6" className="fill-ivory dark:fill-[#161B34] stroke-[#755A2A] dark:stroke-[#C5A46D]" strokeWidth="1.6" />
       <rect x="88" y="88" width="144" height="144" className="fill-[#EEE8DC]/60 dark:fill-[#222A4A]/80 stroke-[#755A2A]/50 dark:stroke-[#C5A46D]/40" strokeWidth="1" />
-      <text x="160" y="152" textAnchor="middle" className="fill-[#171B35] dark:fill-[#F2EFE9] text-[13px] font-display font-bold">
+      <text x="160" y="152" textAnchor="middle" className="fill-[#171B35] dark:fill-[#F2EFE9] text-[14px] font-display font-bold">
         Rashi Chakra
       </text>
-      <text x="160" y="172" textAnchor="middle" className="fill-[#5A5C6E] dark:fill-[#B8B5C8] text-[10px] font-mono">
+      <text x="160" y="172" textAnchor="middle" className="fill-[#5A5C6E] dark:fill-[#C5A46D] text-[10px] font-mono font-semibold">
         Lagna: {chart.ascendant.signName}
       </text>
       {SOUTH_SIGN_CELLS.map((cell) => {
@@ -168,19 +174,19 @@ export function KundaliChartSvg({
               height="72"
               className={
                 isSelected
-                  ? 'fill-[#6957A5]/18 dark:fill-[#C5A46D]/20 stroke-[#6957A5] dark:stroke-[#C5A46D]'
+                  ? 'fill-[#6957A5]/18 dark:fill-[#C5A46D]/22 stroke-[#6957A5] dark:stroke-[#C5A46D]'
                   : 'fill-transparent hover:fill-[#6957A5]/8 stroke-[#755A2A]/50 dark:stroke-[#C5A46D]/40'
               }
-              strokeWidth={isSelected ? 1.8 : 1}
+              strokeWidth={isSelected ? 1.9 : 1}
             />
             {isLagna && (
-              <line x1={x} y1={y + 18} x2={x + 18} y2={y} stroke="#C5A46D" strokeWidth="1.5" />
+              <line x1={x} y1={y + 18} x2={x + 18} y2={y} stroke="#C5A46D" strokeWidth="1.8" />
             )}
             <text x={x + 6} y={y + 15} className="fill-[#755A2A] dark:fill-[#C5A46D] text-[9.5px] font-mono font-semibold">
               {cell.abbr} (H{houseNum})
             </text>
-            <text x={x + 36} y={y + 42} textAnchor="middle" className="fill-[#171B35] dark:fill-[#F2EFE9] text-[11px] font-semibold">
-              {planetsText || '—'}
+            <text x={x + 36} y={y + 42} textAnchor="middle" className="fill-[#171B35] dark:fill-[#F2EFE9] text-[10px] font-semibold">
+              {planetsText || '·'}
             </text>
           </g>
         );
@@ -191,25 +197,38 @@ export function KundaliChartSvg({
 
 export function LoShuGridSvg({ result }: { result: NumerologyCalculationResult }) {
   return (
-    <div className="grid grid-cols-3 gap-2.5 max-w-[340px] mx-auto">
+    <div className="grid grid-cols-3 gap-2.5 max-w-[360px] mx-auto">
       {result.loShuGrid.cells.map((cell) => {
-        const active = cell.count > 0;
+        const status = cell.count === 0 ? 'missing' : cell.count >= 3 ? 'amplified' : 'balanced';
+        const cardStyle =
+          status === 'balanced'
+            ? 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/45 dark:border-emerald-400/40'
+            : status === 'amplified'
+              ? 'bg-[#6957A5]/12 dark:bg-[#C5A46D]/16 border-[#6957A5]/50 dark:border-[#C5A46D]/55'
+              : 'bg-rose-500/6 dark:bg-rose-500/10 border-dashed border-rose-500/35 dark:border-rose-400/35';
+
+        const statusLabelColor =
+          status === 'balanced'
+            ? 'text-emerald-700 dark:text-emerald-300'
+            : status === 'amplified'
+              ? 'text-[#6957A5] dark:text-[#C5A46D]'
+              : 'text-rose-700 dark:text-rose-300';
+
         return (
-          <div
-            key={cell.digit}
-            className={`rounded-xl border p-3 text-center transition-colors ${
-              active
-                ? 'bg-[#6957A5]/10 dark:bg-[#C5A46D]/15 border-[#6957A5]/45 dark:border-[#C5A46D]/50'
-                : 'bg-[#F8F6F0]/70 dark:bg-[#1A1F3B] border-[#DDD6C7] dark:border-[#2C345E] opacity-75'
-            }`}
-          >
-            <div className="font-mono-tabular text-xl font-bold text-[#171B35] dark:text-[#F8F6F0]">
-              {active ? String(cell.digit).repeat(Math.min(cell.count, 4)) : `(${cell.digit})`}
+          <div key={cell.digit} className={`rounded-xl border p-3 text-center transition-colors ${cardStyle}`}>
+            <div className="flex items-center justify-between text-[10px] font-bold">
+              <span className={statusLabelColor}>
+                {status === 'balanced' ? 'Present' : status === 'amplified' ? 'Amplified' : 'Missing'}
+              </span>
+              <ElementGlyph element={cell.element} className="w-3 h-3" />
             </div>
-            <div className="text-[11px] font-semibold text-[#5A5C6E] dark:text-[#C5C2D4] mt-0.5 truncate">
+            <div className="font-mono-tabular text-xl font-bold text-[#171B35] dark:text-[#F8F6F0] mt-1">
+              {cell.count > 0 ? String(cell.digit).repeat(Math.min(cell.count, 4)) : `(${cell.digit})`}
+            </div>
+            <div className="text-[11px] font-semibold text-[#252633] dark:text-[#E2DFEC] mt-0.5 truncate">
               {cell.label.split(' & ')[0]}
             </div>
-            <div className="text-[10px] font-mono text-[#755A2A] dark:text-[#C5A46D]">
+            <div className="text-[10px] font-mono text-[#5A5C6E] dark:text-[#B8B5C8]">
               {cell.element} · {cell.count}×
             </div>
           </div>
@@ -231,33 +250,54 @@ export function VastuMandalaSvg({
   onSelectZone: (dir: CompassDirection) => void;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2 max-w-[380px] mx-auto">
+    <div className="grid grid-cols-3 gap-2.5 max-w-[400px] mx-auto">
       {VASTU_GRID_ORDER.map((dir) => {
         const zone = assessment.zoneEvaluations.find((z) => z.direction === dir)!;
         const isSel = selectedZone === dir;
-        const statusTone =
-          zone.status === 'Aligned'
-            ? 'border-[#0F766E]/45 bg-[#0F766E]/10 dark:bg-[#0F766E]/20'
-            : zone.status === 'Moderate'
-              ? 'border-[#C5A46D]/60 bg-[#C5A46D]/12 dark:bg-[#C5A46D]/18'
-              : 'border-rose-500/55 bg-rose-500/10 dark:bg-rose-500/20';
+        const isAligned = zone.status === 'Aligned';
+        const isModerate = zone.status === 'Moderate';
+
+        const statusTone = isAligned
+          ? 'border-emerald-500/45 bg-emerald-500/10 dark:bg-emerald-500/16'
+          : isModerate
+            ? 'border-amber-500/50 bg-amber-500/10 dark:bg-amber-500/16'
+            : 'border-rose-500/55 bg-rose-500/10 dark:bg-rose-500/18';
+
+        const statusBadgeColor = isAligned
+          ? 'text-emerald-700 dark:text-emerald-300'
+          : isModerate
+            ? 'text-amber-700 dark:text-amber-300'
+            : 'text-rose-700 dark:text-rose-300';
+
         return (
           <button
             type="button"
             key={dir}
             onClick={() => onSelectZone(dir)}
-            className={`min-h-[88px] rounded-xl border p-2.5 text-left transition-all cursor-pointer ${statusTone} ${
-              isSel ? 'ring-2 ring-[#6957A5] dark:ring-[#C5A46D]' : ''
+            className={`min-h-[96px] rounded-xl border p-2.5 text-left transition-all cursor-pointer flex flex-col justify-between ${statusTone} ${
+              isSel ? 'ring-2 ring-[#6957A5] dark:ring-[#C5A46D] shadow-md' : 'hover:shadow-xs'
             }`}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1">
               <span className="font-mono text-xs font-bold text-[#171B35] dark:text-white">{dir}</span>
-              <span className="text-[10px] font-semibold text-[#5A5C6E] dark:text-[#D1CEE0]">{zone.element}</span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#5A5C6E] dark:text-[#D1CEE0]">
+                <ElementGlyph element={zone.element} className="w-3 h-3" />
+                <span>{zone.element}</span>
+              </span>
             </div>
-            <div className="mt-1.5 text-xs font-medium text-[#252633] dark:text-[#F2EFE9] line-clamp-2">
+            <div className="mt-1 text-xs font-medium text-[#252633] dark:text-[#F2EFE9] line-clamp-2">
               {zone.assignedRooms.length > 0 ? zone.assignedRooms.join(', ') : 'Open / Unassigned'}
             </div>
-            <div className="mt-1 text-[10px] text-[#5A5C6E] dark:text-[#B8B5C8]">{zone.status}</div>
+            <div className={`mt-1 inline-flex items-center gap-1 text-[10px] font-bold ${statusBadgeColor}`}>
+              {isAligned ? (
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
+              ) : isModerate ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              ) : (
+                <XCircle className="w-3 h-3 shrink-0" />
+              )}
+              <span>{zone.status}</span>
+            </div>
           </button>
         );
       })}
