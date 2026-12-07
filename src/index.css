@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, Cambria, serif;
+  --font-sans: "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, monospace;
+  --font-devanagari: "Noto Serif Devanagari", "Cormorant Garamond", serif;
+
+  --color-ivory: #F8F6F0;
+  --color-parchment: #EEE8DC;
+  --color-indigo-night: #171B35;
+  --color-indigo-panel: #222A4A;
+  --color-royal-violet: #6957A5;
+  --color-muted-gold: #C5A46D;
+  --color-deep-gold: #755A2A;
+  --color-scientific-cyan: #0E7490;
+  --color-analytical-teal: #0F766E;
+  --color-ink: #252633;
+  --color-ink-muted: #5A5C6E;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F8F6F0;
+    color: #252633;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark {
+    background-color: #12152A;
+    color: #F2EFE9;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.font-devanagari {
+  font-family: var(--font-devanagari);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(105, 87, 165, 0.28);
+  border-radius: 9999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(197, 164, 109, 0.3);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

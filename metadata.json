@@ -1,0 +1,6 @@
+{
+  "name": "Cosmic Intelligence",
+  "description": "Source-grounded AI Astrology, Ancient Knowledge, Behavioral Psychology & Multi-System Personalized Analysis Platform with Three-Lens separation and verifiable citations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
